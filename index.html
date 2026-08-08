@@ -2810,8 +2810,25 @@ function ncParseAmt(v) {
   return parseFloat(String(v||'').replace(/,/g,'')) || 0;
 }
 
-// Recomputes the AED grand total from the quote's current freight/local/extra amounts
-// and the live exchange rate, rather than trusting whatever aedTotal string was saved.
+// Shared by the New Quote builder (ncGetData) and the Quote Directory edit modal
+// (qlSaveEdit): a Per Truck charge line is entered as a rate for ONE truck; this turns
+// it into the multiplied line total, keeping the original per-truck rate only when it
+// differs from the total (truck qty > 1) so the "rate × trucks" breakdown can be shown.
+// Every other basis (Per Shipment, container, CBM, KG) is stored as-entered.
+function ncApplyTruckBasis(rawAmt, basis, truckQty) {
+  let amt = rawAmt || '—';
+  let rate = '';
+  if (basis === 'truck') {
+    const qtyNum  = parseInt(truckQty, 10) || 1;
+    const rateNum = ncParseAmt(rawAmt);
+    if (qtyNum > 1 && rateNum) {
+      rate = rawAmt;
+      amt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+  }
+  return { amt, rate };
+}
+
 // Recomputes the Grand Total from the quote's line amounts and the live exchange rate,
 // converted into whichever currency was chosen in the Grand Total dropdown (d.totalCurr,
 // AED by default) — rather than trusting whatever total string was saved.
@@ -3011,31 +3028,13 @@ function ncGetData() {
   // Freight is entered as a rate for ONE truck when basis is "Per Truck"; the
   // stored/displayed amount is the multiplied line total (qty x rate), matching
   // how every other basis (container, CBM, KG, shipment) already stores a total.
-  let freightAmt  = document.getElementById('nc-freight')?.value || '—';
-  let truckRate = '';
-  if (mode === 'road' && basis === 'truck') {
-    const qtyNum  = parseInt(truckQty, 10) || 1;
-    const rateNum = ncParseAmt(freightAmt);
-    if (qtyNum > 1 && rateNum) {
-      truckRate = freightAmt;
-      freightAmt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-  }
+  const freightCalc = ncApplyTruckBasis(document.getElementById('nc-freight')?.value, mode === 'road' ? basis : '', truckQty);
+  const freightAmt = freightCalc.amt, truckRate = freightCalc.rate;
 
-  // Local Charges carries its own Basis (Per Truck / Per Shipment) — same "enter the
-  // rate, store the multiplied total, keep the original rate for the breakdown line"
-  // convention as the Freight row above.
+  // Local Charges carries its own Basis (Per Truck / Per Shipment).
   const localBasis = document.getElementById('nc-local-basis')?.value || 'shipment';
-  let localAmt  = document.getElementById('nc-local')?.value || '—';
-  let localRate = '';
-  if (localBasis === 'truck') {
-    const qtyNum  = parseInt(truckQty, 10) || 1;
-    const rateNum = ncParseAmt(localAmt);
-    if (qtyNum > 1 && rateNum) {
-      localRate = localAmt;
-      localAmt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    }
-  }
+  const localCalc = ncApplyTruckBasis(document.getElementById('nc-local')?.value, localBasis, truckQty);
+  const localAmt = localCalc.amt, localRate = localCalc.rate;
 
   return {
     company:   document.getElementById('nc-company')?.value  || '—',
@@ -3074,17 +3073,9 @@ function ncGetData() {
         const desc  = row.querySelector('.nc-el-desc')?.value?.trim();
         const curr  = row.querySelector('.nc-el-curr')?.value || 'AED';
         const basis = row.querySelector('.nc-el-basis')?.value || 'shipment';
-        let amt  = row.querySelector('.nc-el-amt')?.value?.trim();
-        let rate = '';
-        if (desc && amt) {
-          if (basis === 'truck') {
-            const qtyNum  = parseInt(truckQty, 10) || 1;
-            const rateNum = ncParseAmt(amt);
-            if (qtyNum > 1 && rateNum) {
-              rate = amt;
-              amt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            }
-          }
+        const rawAmt = row.querySelector('.nc-el-amt')?.value?.trim();
+        if (desc && rawAmt) {
+          const { amt, rate } = ncApplyTruckBasis(rawAmt, basis, truckQty);
           lines.push({ desc, amt, curr, basis, rate });
         }
       });
@@ -3515,12 +3506,18 @@ function qlEditQuote(id) {
   if (!entry || !entry.data) { showToast('⚠️ No quote data found for this entry'); return; }
   const d = entry.data;
 
-  // Build extra charge rows HTML
+  // Build extra charge rows HTML. The amount shown is the per-unit RATE (l.rate when one
+  // was recorded — i.e. Per Truck with truck qty > 1 — otherwise l.amt, which already
+  // equals the rate whenever no multiplication happened), matching how Freight/Local work.
   const extraRowsHTML = (d.extraLines || []).map((l, i) => `
     <div class="nc-extra-line-row" style="display:flex;gap:8px;align-items:center;margin-bottom:6px;">
-      <input class="nc-el-curr" style="width:72px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" value="${l.curr||'AED'}">
+      <input class="nc-el-curr" style="width:64px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" value="${l.curr||'AED'}">
       <input class="nc-el-desc" style="flex:1;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Description" value="${(l.desc||'').replace(/"/g,'&quot;')}">
-      <input class="nc-el-amt" style="width:90px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Amount" value="${l.amt||''}">
+      <select class="nc-el-basis" onchange="qlRecalcTotal()" style="width:98px;border:1px solid #d1d5db;border-radius:6px;padding:6px 4px;font-size:12px;font-family:var(--font);">
+        <option value="truck"${l.basis==='truck'?' selected':''}>Per Truck</option>
+        <option value="shipment"${l.basis!=='truck'?' selected':''}>Per Shipment</option>
+      </select>
+      <input class="nc-el-amt" style="width:80px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Amount" value="${l.rate || l.amt || ''}">
       <button onclick="this.closest('.nc-extra-line-row').remove()" style="background:none;border:none;color:#dc2626;font-size:16px;cursor:pointer;padding:0 4px;">✕</button>
     </div>`).join('');
 
@@ -3549,9 +3546,15 @@ function qlEditQuote(id) {
   set('qle-cargo',    d.cargoHtml);
   set('qle-currency', d.currency);
   set('qle-freight-curr', d.freightCurr);
-  set('qle-freight',  d.freight);
+  // The amount field shows the per-unit RATE, not the multiplied total — d.truckRate when
+  // one was recorded, otherwise d.freight (which already equals the rate if no truck
+  // multiplication happened, e.g. Ocean/Air modes or a single truck).
+  set('qle-freight',  d.truckRate || d.freight);
+  set('qle-freight-basis', d.basis || 'cntr');
   set('qle-local-curr', d.localCurr);
-  set('qle-local',    d.local);
+  set('qle-local',    d.localRate || d.local);
+  set('qle-local-basis', d.localBasis || 'shipment');
+  set('qle-truck-qty', d.truckQty || '1');
   set('qle-total',    d.total);
   set('qle-aed-total',d.aedTotal);
   set('qle-validity', d.validity);
@@ -3567,9 +3570,13 @@ function qlAddExtraLine() {
   row.className = 'nc-extra-line-row';
   row.style.cssText = 'display:flex;gap:8px;align-items:center;margin-bottom:6px;';
   row.innerHTML = `
-    <input class="nc-el-curr" style="width:72px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" value="AED">
+    <input class="nc-el-curr" style="width:64px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" value="AED">
     <input class="nc-el-desc" style="flex:1;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Description">
-    <input class="nc-el-amt" style="width:90px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Amount">
+    <select class="nc-el-basis" onchange="qlRecalcTotal()" style="width:98px;border:1px solid #d1d5db;border-radius:6px;padding:6px 4px;font-size:12px;font-family:var(--font);">
+      <option value="truck">Per Truck</option>
+      <option value="shipment" selected>Per Shipment</option>
+    </select>
+    <input class="nc-el-amt" style="width:80px;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font-size:13px;" placeholder="Amount">
     <button onclick="this.closest('.nc-extra-line-row').remove()" style="background:none;border:none;color:#dc2626;font-size:16px;cursor:pointer;padding:0 4px;">✕</button>`;
   container.appendChild(row);
 }
@@ -3580,26 +3587,35 @@ function qlAddExtraLine() {
 async function qlRecalcTotal() {
   const targetCurr = document.getElementById('qle-total-curr')?.value || 'AED';
   const get = (elId) => document.getElementById(elId)?.value?.trim() || '';
+  const truckQty = get('qle-truck-qty') || '1';
 
   const rates = window._roeCache || await ncFetchROE();
   const toAED   = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
   const fromAED = (amt, curr) => curr === 'AED' ? amt : (amt * (rates[curr] || 1));
 
+  // Freight/Local/extra-line amounts are rates — ncLineCalc applies each line's own
+  // Basis (Per Truck × truck qty, everything else flat) to get its actual total.
+  const frCurr = get('qle-freight-curr') || 'USD';
+  const lcCurr = get('qle-local-curr')   || 'AED';
+  const fr = ncLineCalc(get('qle-freight'), frCurr, get('qle-freight-basis') || 'cntr',    truckQty);
+  const lc = ncLineCalc(get('qle-local'),   lcCurr, get('qle-local-basis')   || 'shipment', truckQty);
+
   const parts = [
-    { amt: ncParseAmt(get('qle-freight')), curr: get('qle-freight-curr') || 'USD' },
-    { amt: ncParseAmt(get('qle-local')),   curr: get('qle-local-curr')   || 'AED' },
+    { amt: fr.total, curr: frCurr },
+    { amt: lc.total, curr: lcCurr },
   ];
   document.querySelectorAll('#ql-edit-modal .nc-extra-line-row').forEach(row => {
-    const amt  = ncParseAmt(row.querySelector('.nc-el-amt')?.value);
-    const curr = row.querySelector('.nc-el-curr')?.value || 'AED';
-    if (amt) parts.push({ amt, curr });
+    const curr  = row.querySelector('.nc-el-curr')?.value || 'AED';
+    const basis = row.querySelector('.nc-el-basis')?.value || 'shipment';
+    const line  = ncLineCalc(row.querySelector('.nc-el-amt')?.value, curr, basis, truckQty);
+    if (line.total) parts.push({ amt: line.total, curr });
   });
 
   const totalAed = parts.reduce((sum, p) => sum + toAED(p.amt, p.curr), 0);
   const total = fromAED(totalAed, targetCurr);
 
-  const el = document.getElementById('qle-aed-total');
-  if (el) el.value = targetCurr + ' ' + total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const totalEl = document.getElementById('qle-aed-total');
+  if (totalEl) totalEl.value = targetCurr + ' ' + total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 }
 
 async function qlSaveEdit() {
@@ -3608,14 +3624,27 @@ async function qlSaveEdit() {
   if (!entry) return;
 
   const get = (elId) => document.getElementById(elId)?.value?.trim() || '';
+  const truckQty = get('qle-truck-qty') || '1';
+
+  // Freight/Local amount fields hold the per-unit RATE — turn Per Truck lines into the
+  // multiplied total (keeping the rate for the breakdown), same convention as the New
+  // Quote builder.
+  const freightBasis = get('qle-freight-basis') || 'cntr';
+  const freightCalc  = ncApplyTruckBasis(get('qle-freight'), freightBasis, truckQty);
+  const localBasis   = get('qle-local-basis') || 'shipment';
+  const localCalc    = ncApplyTruckBasis(get('qle-local'), localBasis, truckQty);
 
   // Collect extra lines
   const extraLines = [];
   document.querySelectorAll('#ql-edit-modal .nc-extra-line-row').forEach(row => {
-    const desc = row.querySelector('.nc-el-desc')?.value?.trim();
-    const amt  = row.querySelector('.nc-el-amt')?.value?.trim();
-    const curr = row.querySelector('.nc-el-curr')?.value || 'AED';
-    if (desc && amt) extraLines.push({ desc, amt, curr });
+    const desc  = row.querySelector('.nc-el-desc')?.value?.trim();
+    const rawAmt = row.querySelector('.nc-el-amt')?.value?.trim();
+    const curr  = row.querySelector('.nc-el-curr')?.value || 'AED';
+    const basis = row.querySelector('.nc-el-basis')?.value || 'shipment';
+    if (desc && rawAmt) {
+      const { amt, rate } = ncApplyTruckBasis(rawAmt, basis, truckQty);
+      extraLines.push({ desc, amt, curr, basis, rate });
+    }
   });
 
   const updatedData = {
@@ -3634,9 +3663,14 @@ async function qlSaveEdit() {
     cargoHtml:   get('qle-cargo'),
     currency:    get('qle-currency'),
     freightCurr: get('qle-freight-curr'),
-    freight:     get('qle-freight'),
+    freight:     freightCalc.amt,
+    basis:       freightBasis,
+    truckRate:   freightCalc.rate,
+    truckQty,
     localCurr:   get('qle-local-curr'),
-    local:       get('qle-local'),
+    local:       localCalc.amt,
+    localBasis,
+    localRate:   localCalc.rate,
     total:       get('qle-total'),
     totalCurr:   get('qle-total-curr') || 'AED',
     aedTotal:    get('qle-aed-total'),
@@ -6887,6 +6921,27 @@ window.addEventListener('load', async () => {
         <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Curr</label><input id="qle-local-curr" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;"></div>
         <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Dubai Local Charges</label><input id="qle-local" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;"></div>
       </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr 90px;gap:10px;align-items:end;">
+        <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Freight Basis</label>
+          <select id="qle-freight-basis" onchange="qlRecalcTotal()" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;font-family:var(--font);">
+            <option value="cntr">Per Container</option>
+            <option value="cbm">Per CBM</option>
+            <option value="kg">Per KG</option>
+            <option value="truck">Per Truck</option>
+            <option value="shipment">Per Shipment</option>
+          </select>
+        </div>
+        <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Local Charges Basis</label>
+          <select id="qle-local-basis" onchange="qlRecalcTotal()" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;font-family:var(--font);">
+            <option value="truck">Per Truck</option>
+            <option value="shipment">Per Shipment</option>
+          </select>
+        </div>
+        <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;"># Trucks</label>
+          <input id="qle-truck-qty" type="number" min="1" step="1" onchange="qlRecalcTotal()" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;">
+        </div>
+      </div>
+      <div style="font-size:10px;color:#9ca3af;">When a Basis is set to Per Truck, enter the rate for ONE truck — 🔄 Recalc multiplies it by "# Trucks" to get the line total.</div>
       <!-- Extra lines -->
       <div>
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
