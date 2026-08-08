@@ -2214,6 +2214,7 @@ async function renderStaffPage(page) {
       <div id="nc-preview-panel" style="display:none;"></div>
     `;
     setTimeout(ncInitCurrencyDefaults, 80);
+    setTimeout(ncFreightBasisApplyModeFilter, 80);
   }
 
   else if (page === 'raterequests') {
@@ -2642,7 +2643,29 @@ function ncModeChange() {
     const el = document.getElementById('nc-' + m + '-fields');
     if (el) el.style.display = (m === mode) ? 'block' : 'none';
   });
+  ncFreightBasisApplyModeFilter();
   ncAutoTotal();
+}
+
+// Road cargo doesn't ship "per container" or "per CBM" — for Road mode, narrow the
+// shared Basis dropdown down to the two bases that actually apply: Per Truck and
+// Per Shipment. Every other mode keeps seeing the full list, unchanged.
+function ncFreightBasisApplyModeFilter() {
+  const mode = document.getElementById('nc-mode')?.value;
+  const sel  = document.getElementById('nc-freight-basis');
+  if (!sel) return;
+  const roadBases = ['truck', 'shipment'];
+  Array.from(sel.options).forEach(opt => {
+    const show = (mode !== 'road') || roadBases.includes(opt.value);
+    opt.style.display = show ? '' : 'none';
+    opt.disabled = !show;
+  });
+  // If the currently selected basis isn't valid for Road (e.g. left over from an
+  // FCL/LCL/Air quote), fall back to "Per Truck" so the dropdown never shows a
+  // hidden option as selected.
+  if (mode === 'road' && !roadBases.includes(sel.value)) {
+    sel.value = 'truck';
+  }
 }
 
 // ── Team Workload tab switcher ──
