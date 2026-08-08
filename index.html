@@ -2141,6 +2141,7 @@ async function renderStaffPage(page) {
             <div>
               <div style="font-size:13px;font-weight:600;color:var(--navy);">Freight Charge</div>
               <div id="nc-freight-hint" style="font-size:10px;color:#9ca3af;margin-top:1px;display:none;">Enter rate for ONE truck — total is auto-calculated</div>
+              <div id="nc-freight-math" style="font-size:10px;color:#9ca3af;margin-top:1px;"></div>
             </div>
             <select id="nc-freight-basis" onchange="ncAutoTotal()" style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
               <option value="cntr">Per Container</option>
@@ -2158,8 +2159,14 @@ async function renderStaffPage(page) {
           </div>
           <!-- Local charges row -->
           <div style="display:grid;grid-template-columns:1fr 130px 110px 90px 24px;gap:6px;padding:10px 14px;align-items:center;border-bottom:1px solid var(--grey-100);">
-            <div style="font-size:13px;font-weight:600;color:var(--navy);">Local Charges (THC + Docs)</div>
-            <div style="font-size:11px;color:var(--grey-400);">Per Shipment</div>
+            <div>
+              <div style="font-size:13px;font-weight:600;color:var(--navy);">Local Charges (THC + Docs)</div>
+              <div id="nc-local-math" style="font-size:10px;color:#9ca3af;margin-top:1px;"></div>
+            </div>
+            <select id="nc-local-basis" onchange="ncAutoTotal()" style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+              <option value="truck">Per Truck</option>
+              <option value="shipment" selected>Per Shipment</option>
+            </select>
             <select id="nc-local-curr" onchange="ncAutoTotal()" style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
               ${CURRENCY_OPTS}
             </select>
@@ -2176,14 +2183,17 @@ async function renderStaffPage(page) {
           </div>
         </div>
 
-        <!-- AED Grand Total block -->
+        <!-- Grand Total block -->
         <div style="background:linear-gradient(135deg,#0a1628,#0e3460);border-radius:10px;padding:14px 18px;margin-bottom:12px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div>
-              <div style="font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:rgba(255,255,255,0.4);margin-bottom:4px;">AED Grand Total (converted at live ROE)</div>
+              <div style="font-size:9px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:rgba(255,255,255,0.4);margin-bottom:4px;">Grand Total (converted at live ROE)</div>
               <div id="nc-roe-line" style="font-size:11px;color:rgba(255,255,255,0.35);">Loading exchange rates…</div>
             </div>
             <div style="text-align:right;">
+              <select id="nc-total-curr" onchange="ncAutoTotal()" style="font-size:11px;font-weight:700;padding:4px 8px;border-radius:6px;border:1.5px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.08);color:#fff;font-family:var(--font);margin-bottom:6px;">
+                ${CURRENCY_OPTS}
+              </select>
               <div id="nc-aed-total" style="font-size:26px;font-weight:900;color:#fc570d;letter-spacing:-0.01em;">AED —</div>
             </div>
           </div>
@@ -2615,11 +2625,13 @@ function ncUpdateCurrencyLabels() {
 }
 
 function ncInitCurrencyDefaults() {
-  // Set freight default = USD, local default = AED
+  // Set freight default = USD, local default = AED, grand total default = AED
   const frCurr = document.getElementById('nc-freight-curr');
   const lcCurr = document.getElementById('nc-local-curr');
+  const totCurr = document.getElementById('nc-total-curr');
   if (frCurr) { for(let o of frCurr.options) { o.selected = o.value === 'USD'; } }
   if (lcCurr) { for(let o of lcCurr.options) { o.selected = o.value === 'AED'; } }
+  if (totCurr) { for(let o of totCurr.options) { o.selected = o.value === 'AED'; } }
   // Trigger ROE fetch immediately
   ncAutoTotal();
 }
@@ -2705,28 +2717,51 @@ async function ncFetchROE() {
   }
 }
 
-// Road/truck quotes are entered as a rate for ONE truck; this returns how many
-// trucks that rate should be multiplied by to get the line total (1 for every other case).
-function ncTruckQtyMultiplier() {
-  const mode  = document.getElementById('nc-mode')?.value;
-  const basis = document.getElementById('nc-freight-basis')?.value;
-  if (mode !== 'road' || basis !== 'truck') return 1;
-  return parseInt(document.getElementById('nc-road-qty')?.value, 10) || 1;
+// Every charge line (Freight, Local Charges, and each "+ Add Charge Line" row) carries its
+// own Basis — Per Truck or Per Shipment. Per Truck lines are entered as a rate for ONE truck
+// and multiplied out by the truck count; Per Shipment lines are a flat amount (x1) regardless
+// of truck count. Returns both the line total and the "rate × trucks = total" text to display.
+function ncLineCalc(rawAmt, curr, basis, truckQty) {
+  const rate = parseFloat(String(rawAmt||'').replace(/,/g,'')) || 0;
+  const qty  = basis === 'truck' ? (parseInt(truckQty, 10) || 1) : 1;
+  const total = rate * qty;
+  const fmt = n => n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  let mathText = '';
+  if (rate) {
+    mathText = basis === 'truck'
+      ? `${curr} ${fmt(rate)} × ${qty} truck${qty !== 1 ? 's' : ''} = ${curr} ${fmt(total)}`
+      : `${curr} ${fmt(rate)} (flat) = ${curr} ${fmt(total)}`;
+  }
+  return { total, mathText };
 }
 
 async function ncAutoTotal() {
+  const mode     = document.getElementById('nc-mode')?.value;
+  const truckQty = document.getElementById('nc-road-qty')?.value;
+
+  const frBasis = document.getElementById('nc-freight-basis')?.value;
   const hintEl = document.getElementById('nc-freight-hint');
-  if (hintEl) hintEl.style.display = (document.getElementById('nc-mode')?.value === 'road' && document.getElementById('nc-freight-basis')?.value === 'truck') ? 'block' : 'none';
+  if (hintEl) hintEl.style.display = (mode === 'road' && frBasis === 'truck') ? 'block' : 'none';
 
-  const truckQty = ncTruckQtyMultiplier();
-  const frAmt  = (parseFloat(document.getElementById('nc-freight')?.value?.replace(/,/g,'')) || 0) * truckQty;
-  const lcAmt  = parseFloat(document.getElementById('nc-local')?.value?.replace(/,/g,'')) || 0;
   const frCurr = document.getElementById('nc-freight-curr')?.value || 'USD';
-  const lcCurr = document.getElementById('nc-local-curr')?.value  || 'AED';
+  const fr = ncLineCalc(document.getElementById('nc-freight')?.value, frCurr, frBasis, truckQty);
+  const frMathEl = document.getElementById('nc-freight-math');
+  if (frMathEl) frMathEl.textContent = ['truck','shipment'].includes(frBasis) ? fr.mathText : '';
 
-  // Convert to AED
+  const lcBasis = document.getElementById('nc-local-basis')?.value || 'shipment';
+  const lcCurr  = document.getElementById('nc-local-curr')?.value  || 'AED';
+  const lc = ncLineCalc(document.getElementById('nc-local')?.value, lcCurr, lcBasis, truckQty);
+  const lcMathEl = document.getElementById('nc-local-math');
+  if (lcMathEl) lcMathEl.textContent = lc.mathText;
+
+  const frAmt = fr.total, lcAmt = lc.total;
+
+  // All rates are per 1 AED, so AED is the pivot currency for any conversion:
+  // amt (curr) → AED → targetCurr.
   const rates = await ncFetchROE(); // rates = { USD: 0.272, ... } per 1 AED
-  const toAED = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
+  const toAED   = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
+  const fromAED = (amt, curr) => curr === 'AED' ? amt : (amt * (rates[curr] || 1));
+  const targetCurr = document.getElementById('nc-total-curr')?.value || 'AED';
 
   let aedTotal = toAED(frAmt, frCurr) + toAED(lcAmt, lcCurr);
   const lineDetails = [
@@ -2735,26 +2770,34 @@ async function ncAutoTotal() {
   ];
 
   document.querySelectorAll('.nc-extra-line-row').forEach(row => {
-    const amt  = parseFloat(row.querySelector('.nc-el-amt')?.value?.replace(/,/g,'')) || 0;
-    const curr = row.querySelector('.nc-el-curr')?.value || 'AED';
-    const aed  = toAED(amt, curr);
-    aedTotal  += aed;
-    lineDetails.push({ amt, curr, aed });
+    const basis = row.querySelector('.nc-el-basis')?.value || 'shipment';
+    const curr  = row.querySelector('.nc-el-curr')?.value || 'AED';
+    const el    = ncLineCalc(row.querySelector('.nc-el-amt')?.value, curr, basis, truckQty);
+    const mathEl = row.querySelector('.nc-el-math');
+    if (mathEl) mathEl.textContent = el.mathText;
+    const aed = toAED(el.total, curr);
+    aedTotal += aed;
+    lineDetails.push({ amt: el.total, curr, aed });
   });
 
-  // Update AED total display
-  const aedEl = document.getElementById('nc-aed-total');
-  if (aedEl) aedEl.textContent = 'AED ' + aedTotal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const grandTotal = fromAED(aedTotal, targetCurr);
 
-  // Update ROE line with rates used
+  // Update Grand Total display, in whichever currency is selected
+  const aedEl = document.getElementById('nc-aed-total');
+  if (aedEl) aedEl.textContent = targetCurr + ' ' + grandTotal.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+
+  // Update ROE line with rates used, expressed relative to the chosen total currency
   const roeEl = document.getElementById('nc-roe-line');
   if (roeEl) {
-    const currs = [...new Set(lineDetails.map(l => l.curr).filter(c => c !== 'AED'))];
+    const currs = [...new Set(lineDetails.map(l => l.curr).filter(c => c !== targetCurr))];
     if (currs.length > 0) {
-      const roeStr = currs.map(c => `1 AED = ${(rates[c]||1).toFixed(4)} ${c} (${(1/(rates[c]||1)).toFixed(4)} AED per ${c})`).join('  ·  ');
+      const roeStr = currs.map(c => {
+        const rate = fromAED(toAED(1, c), targetCurr); // 1 unit of c, expressed in targetCurr
+        return `1 ${c} = ${rate.toFixed(4)} ${targetCurr}`;
+      }).join('  ·  ');
       roeEl.textContent = 'Live ROE: ' + roeStr + ' · ' + new Date().toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
     } else {
-      roeEl.textContent = 'All charges in AED';
+      roeEl.textContent = 'All charges in ' + targetCurr;
     }
   }
 
@@ -2769,9 +2812,14 @@ function ncParseAmt(v) {
 
 // Recomputes the AED grand total from the quote's current freight/local/extra amounts
 // and the live exchange rate, rather than trusting whatever aedTotal string was saved.
+// Recomputes the Grand Total from the quote's line amounts and the live exchange rate,
+// converted into whichever currency was chosen in the Grand Total dropdown (d.totalCurr,
+// AED by default) — rather than trusting whatever total string was saved.
 function ncComputeAEDTotal(d) {
   const rates = window._roeCache || NC_FALLBACK_RATES;
-  const toAED = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
+  const toAED   = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
+  const fromAED = (amt, curr) => curr === 'AED' ? amt : (amt * (rates[curr] || 1));
+  const targetCurr = d.totalCurr || 'AED';
 
   const parts = [
     { amt: ncParseAmt(d.freight), curr: d.freightCurr || d.currency || 'USD' },
@@ -2779,17 +2827,18 @@ function ncComputeAEDTotal(d) {
     ...(d.extraLines||[]).map(l => ({ amt: ncParseAmt(l.amt), curr: l.curr || 'AED' }))
   ];
 
-  let total = 0;
+  let totalAed = 0;
   const currsUsed = new Set();
   parts.forEach(p => {
-    total += toAED(p.amt, p.curr);
-    if (p.curr !== 'AED' && p.amt) currsUsed.add(p.curr);
+    totalAed += toAED(p.amt, p.curr);
+    if (p.curr !== targetCurr && p.amt) currsUsed.add(p.curr);
   });
+  const total = fromAED(totalAed, targetCurr);
 
-  const aedTotal = 'AED ' + total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const aedTotal = targetCurr + ' ' + total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
   const roeNote = currsUsed.size
-    ? 'Live ROE: ' + [...currsUsed].map(c => `1 AED = ${(rates[c]||1).toFixed(4)} ${c}`).join('  ·  ')
-    : 'All charges in AED';
+    ? 'Live ROE: ' + [...currsUsed].map(c => `1 ${c} = ${fromAED(toAED(1, c), targetCurr).toFixed(4)} ${targetCurr}`).join('  ·  ')
+    : 'All charges in ' + targetCurr;
 
   return { aedTotal, roeNote, hasAmounts: total > 0 };
 }
@@ -2803,9 +2852,16 @@ function ncAddChargeLine() {
   const currOpts = Array.from(document.getElementById('nc-freight-curr')?.options || [])
     .map(o => `<option value="${o.value}"${o.value==='AED'?' selected':''}>${o.text}</option>`).join('');
   row.innerHTML = `
-    <input type="text" class="nc-el-desc" placeholder="e.g. Delivery, Customs Clearance…" oninput="ncAutoTotal()"
-      style="padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-size:13px;font-family:var(--font);">
-    <div style="font-size:11px;color:var(--grey-400);padding-left:4px;">Per Shipment</div>
+    <div>
+      <input type="text" class="nc-el-desc" placeholder="e.g. Delivery, Customs Clearance…" oninput="ncAutoTotal()"
+        style="width:100%;box-sizing:border-box;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-size:13px;font-family:var(--font);">
+      <div class="nc-el-math" style="font-size:10px;color:#9ca3af;margin-top:1px;"></div>
+    </div>
+    <select class="nc-el-basis" onchange="ncAutoTotal()"
+      style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+      <option value="truck">Per Truck</option>
+      <option value="shipment" selected>Per Shipment</option>
+    </select>
     <select class="nc-el-curr" onchange="ncAutoTotal()"
       style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
       ${currOpts}
@@ -2814,6 +2870,7 @@ function ncAddChargeLine() {
       style="text-align:right;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-size:13px;font-weight:700;font-family:var(--font);">
     <span onclick="this.closest('.nc-extra-line-row').remove();ncAutoTotal();" style="font-size:16px;color:#9ca3af;cursor:pointer;text-align:center;">✕</span>`;
   container.appendChild(row);
+  ncAutoTotal();
 }
 
 function ncAirCalc() {
@@ -2965,6 +3022,21 @@ function ncGetData() {
     }
   }
 
+  // Local Charges carries its own Basis (Per Truck / Per Shipment) — same "enter the
+  // rate, store the multiplied total, keep the original rate for the breakdown line"
+  // convention as the Freight row above.
+  const localBasis = document.getElementById('nc-local-basis')?.value || 'shipment';
+  let localAmt  = document.getElementById('nc-local')?.value || '—';
+  let localRate = '';
+  if (localBasis === 'truck') {
+    const qtyNum  = parseInt(truckQty, 10) || 1;
+    const rateNum = ncParseAmt(localAmt);
+    if (qtyNum > 1 && rateNum) {
+      localRate = localAmt;
+      localAmt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
+  }
+
   return {
     company:   document.getElementById('nc-company')?.value  || '—',
     contact:   document.getElementById('nc-contact')?.value  || '—',
@@ -2977,7 +3049,8 @@ function ncGetData() {
     transit:   document.getElementById('nc-transit')?.value  || '—',
     routing:   document.getElementById('nc-routing')?.value  || '',
     freight:   freightAmt,
-    local:     document.getElementById('nc-local')?.value    || '—',
+    local:     localAmt,
+    localBasis, localRate,
     total:     document.getElementById('nc-total')?.value    || '—',
     validity:  document.getElementById('nc-validity')?.value || '7 Days from date of issue',
     notes:     document.getElementById('nc-notes')?.value    || '',
@@ -2992,15 +3065,28 @@ function ncGetData() {
     quotedBy:    document.getElementById('nc-quoted-by')?.value    || currentUser?.email || '',
     freightCurr: document.getElementById('nc-freight-curr')?.value || 'USD',
     localCurr:   document.getElementById('nc-local-curr')?.value  || 'AED',
+    totalCurr:   document.getElementById('nc-total-curr')?.value  || 'AED',
     aedTotal:    document.getElementById('nc-aed-total')?.textContent || '',
     roeNote:     document.getElementById('nc-roe-line')?.textContent  || '',
     extraLines: (() => {
       const lines = [];
       document.querySelectorAll('.nc-extra-line-row').forEach(row => {
-        const desc = row.querySelector('.nc-el-desc')?.value?.trim();
-        const amt  = row.querySelector('.nc-el-amt')?.value?.trim();
-        const curr = row.querySelector('.nc-el-curr')?.value || 'AED';
-        if (desc && amt) lines.push({ desc, amt, curr });
+        const desc  = row.querySelector('.nc-el-desc')?.value?.trim();
+        const curr  = row.querySelector('.nc-el-curr')?.value || 'AED';
+        const basis = row.querySelector('.nc-el-basis')?.value || 'shipment';
+        let amt  = row.querySelector('.nc-el-amt')?.value?.trim();
+        let rate = '';
+        if (desc && amt) {
+          if (basis === 'truck') {
+            const qtyNum  = parseInt(truckQty, 10) || 1;
+            const rateNum = ncParseAmt(amt);
+            if (qtyNum > 1 && rateNum) {
+              rate = amt;
+              amt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            }
+          }
+          lines.push({ desc, amt, curr, basis, rate });
+        }
       });
       return lines;
     })()
@@ -3040,6 +3126,31 @@ function ncComputeBasisLabel(d) {
     return '1 x Shipment';
   }
   return d.basisLabel || 'Per Shipment';
+}
+
+// Basis-column label for a Local Charges / extra charge line — mirrors the "N x Truck"
+// vs "1 x Shipment" convention ncComputeBasisLabel uses for the Freight row.
+function ncLineBasisLabel(basis, truckQty, truckType) {
+  if (basis === 'truck') {
+    const qty = parseInt(truckQty, 10) || 1;
+    return `${qty} x ${truckType || 'Truck'}`;
+  }
+  return '1 x Shipment';
+}
+
+// "AED 500 × 3 trucks = AED 1,500" / "AED 300 (flat) = AED 300" breakdown shown under a
+// line's amount, so the PDF/preview shows the math behind the total, not just the number.
+// `totalAmt` is the line's already-multiplied total (as stored by ncGetData); `rate` is the
+// original per-truck rate when one was recorded (empty when qty was 1, so total === rate).
+function ncLineMathHTML(curr, totalAmt, basis, rate, truckQty) {
+  const fmt = n => n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const qty = parseInt(truckQty, 10) || 1;
+  const total = ncParseAmt(totalAmt);
+  if (!total) return '';
+  const line = basis === 'truck'
+    ? `${curr} ${fmt(rate ? ncParseAmt(rate) : total / qty)} × ${qty} truck${qty !== 1 ? 's' : ''} = ${curr} ${fmt(total)}`
+    : `${curr} ${fmt(total)} (flat) = ${curr} ${fmt(total)}`;
+  return `<div style="font-size:9px;font-weight:500;color:#9ca3af;margin-top:2px;">${line}</div>`;
 }
 
 function ncFreightChargeLabel(modeLabel) {
@@ -3160,17 +3271,17 @@ function ncBuildQuoteHTML(d) {
           <tr style="border-bottom:1px solid #f0f0f0;">
             <td style="padding:9px 12px;color:#374151;">${ncFreightChargeLabel(d.modeLabel)}</td>
             <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">${ncComputeBasisLabel(d)}</td>
-            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.freightCurr||'USD'} ${d.freight}${(d.basis==='truck' && d.truckRate) ? `<div style="font-size:9px;font-weight:500;color:#9ca3af;margin-top:2px;">${d.freightCurr||'USD'} ${d.truckRate} × ${parseInt(d.truckQty,10)||1} trucks</div>` : ''}</td>
+            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.freightCurr||'USD'} ${d.freight}${['truck','shipment'].includes(d.basis) ? ncLineMathHTML(d.freightCurr||'USD', d.freight, d.basis, d.truckRate, d.truckQty) : ''}</td>
           </tr>
           ${(d.local && d.local !== '—') ? `<tr style="border-bottom:1px solid #f0f0f0;">
             <td style="padding:9px 12px;color:#374151;">Dubai Local Charges (THC + Docs)</td>
-            <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">1 x Shipment</td>
-            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.localCurr||'AED'} ${d.local}</td>
+            <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">${ncLineBasisLabel(d.localBasis, d.truckQty, d.truckType)}</td>
+            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.localCurr||'AED'} ${d.local}${ncLineMathHTML(d.localCurr||'AED', d.local, d.localBasis, d.localRate, d.truckQty)}</td>
           </tr>` : ''}
           ${(d.extraLines||[]).map(l => `<tr style="border-bottom:1px solid #f0f0f0;">
             <td style="padding:9px 12px;color:#374151;">${l.desc}</td>
-            <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">1 x Shipment</td>
-            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${l.curr||''} ${l.amt}</td>
+            <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">${ncLineBasisLabel(l.basis, d.truckQty, d.truckType)}</td>
+            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${l.curr||''} ${l.amt}${ncLineMathHTML(l.curr||'AED', l.amt, l.basis, l.rate, d.truckQty)}</td>
           </tr>`).join('')}
           ${d.aedTotal ? `<tr style="background:#f8fafc;border-bottom:1px solid #e9ecf0;">
             <td colspan="2" style="padding:7px 12px;font-size:9px;font-weight:700;color:#9ca3af;letter-spacing:0.08em;text-transform:uppercase;">${d.roeNote||'Exchange rate applied'}</td>
@@ -3178,7 +3289,7 @@ function ncBuildQuoteHTML(d) {
           </tr>` : ''}
           <tr>
             <td colspan="2" style="padding:10px 14px;background:linear-gradient(135deg,#0a1628,#0e3460);border-radius:0 0 0 6px;">
-              <span style="font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:rgba(255,255,255,0.6);">Grand Total (AED)</span>
+              <span style="font-size:10px;font-weight:800;letter-spacing:0.1em;text-transform:uppercase;color:rgba(255,255,255,0.6);">Grand Total (${d.totalCurr||'AED'})</span>
             </td>
             <td style="padding:10px 14px;text-align:right;background:linear-gradient(135deg,#0a1628,#0e3460);border-radius:0 0 6px 0;">
               <span style="font-size:18px;font-weight:900;color:#fc570d;letter-spacing:-0.01em;">${d.aedTotal||d.currency+' '+d.total}</span>
@@ -3416,8 +3527,14 @@ function qlEditQuote(id) {
   const modal = document.getElementById('ql-edit-modal');
   document.getElementById('ql-edit-id').value = id;
 
+  // This modal's markup is static (not a JS template), so the Grand Total currency
+  // dropdown doesn't get its <option>s for free the way ${CURRENCY_OPTS} does elsewhere — fill it here.
+  const totalCurrEl = document.getElementById('qle-total-curr');
+  if (totalCurrEl) totalCurrEl.innerHTML = CURRENCY_OPTS;
+
   // Populate fields
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val || ''; };
+  set('qle-total-curr', d.totalCurr || 'AED');
   set('qle-company',  d.company);
   set('qle-contact',  d.contact);
   set('qle-email',    d.email);
@@ -3457,6 +3574,34 @@ function qlAddExtraLine() {
   container.appendChild(row);
 }
 
+// Recomputes the edit modal's Grand Total from the Freight/Local/Additional Charges fields
+// currently in the form, converted at the live ROE into whichever currency is selected in
+// the Grand Total dropdown — same AED-pivot conversion ncAutoTotal uses in the quote builder.
+async function qlRecalcTotal() {
+  const targetCurr = document.getElementById('qle-total-curr')?.value || 'AED';
+  const get = (elId) => document.getElementById(elId)?.value?.trim() || '';
+
+  const rates = window._roeCache || await ncFetchROE();
+  const toAED   = (amt, curr) => curr === 'AED' ? amt : (amt / (rates[curr] || 1));
+  const fromAED = (amt, curr) => curr === 'AED' ? amt : (amt * (rates[curr] || 1));
+
+  const parts = [
+    { amt: ncParseAmt(get('qle-freight')), curr: get('qle-freight-curr') || 'USD' },
+    { amt: ncParseAmt(get('qle-local')),   curr: get('qle-local-curr')   || 'AED' },
+  ];
+  document.querySelectorAll('#ql-edit-modal .nc-extra-line-row').forEach(row => {
+    const amt  = ncParseAmt(row.querySelector('.nc-el-amt')?.value);
+    const curr = row.querySelector('.nc-el-curr')?.value || 'AED';
+    if (amt) parts.push({ amt, curr });
+  });
+
+  const totalAed = parts.reduce((sum, p) => sum + toAED(p.amt, p.curr), 0);
+  const total = fromAED(totalAed, targetCurr);
+
+  const el = document.getElementById('qle-aed-total');
+  if (el) el.value = targetCurr + ' ' + total.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+}
+
 async function qlSaveEdit() {
   const id = document.getElementById('ql-edit-id').value;
   const entry = quoteLog.find(q => q.id === id);
@@ -3493,6 +3638,7 @@ async function qlSaveEdit() {
     localCurr:   get('qle-local-curr'),
     local:       get('qle-local'),
     total:       get('qle-total'),
+    totalCurr:   get('qle-total-curr') || 'AED',
     aedTotal:    get('qle-aed-total'),
     validity:    get('qle-validity'),
     notes:       get('qle-notes'),
@@ -6752,7 +6898,16 @@ window.addEventListener('load', async () => {
       <div style="display:grid;grid-template-columns:80px 1fr 1fr;gap:10px;align-items:end;">
         <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Currency</label><input id="qle-currency" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;"></div>
         <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">Total</label><input id="qle-total" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;font-weight:700;color:#fc570d;"></div>
-        <div><label style="font-size:11px;font-weight:700;color:#6b7280;display:block;margin-bottom:4px;">AED Total (if applicable)</label><input id="qle-aed-total" style="width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;"></div>
+        <div>
+          <label style="font-size:11px;font-weight:700;color:#6b7280;display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+            <span>Grand Total (converted)</span>
+            <select id="qle-total-curr" onchange="qlRecalcTotal()" style="font-size:10px;font-weight:700;padding:2px 5px;border:1px solid #d1d5db;border-radius:5px;font-family:var(--font);"></select>
+          </label>
+          <div style="display:flex;gap:6px;">
+            <input id="qle-aed-total" style="flex:1;min-width:0;box-sizing:border-box;border:1px solid #d1d5db;border-radius:7px;padding:8px 10px;font-size:13px;">
+            <button type="button" onclick="qlRecalcTotal()" title="Recalculate from Freight + Local + Additional Charges at live ROE" style="background:#f0f7ff;border:1px solid #bfdbfe;color:#1d4ed8;font-size:11px;font-weight:700;padding:0 10px;border-radius:7px;cursor:pointer;white-space:nowrap;">🔄 Recalc</button>
+          </div>
+        </div>
       </div>
       <!-- Footer fields -->
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
