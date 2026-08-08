@@ -2094,9 +2094,9 @@ async function renderStaffPage(page) {
 
         <!-- ROAD -->
         <div id="nc-road-fields" style="display:none;">
-          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:12px;">
+          <div style="display:grid;grid-template-columns:1.4fr 0.7fr 1fr 1fr;gap:12px;margin-bottom:12px;">
             <div class="field"><label class="field-label">Truck Type</label>
-              <select id="nc-road-truck">
+              <select id="nc-road-truck" onchange="ncAutoTotal()">
                 <option>Standard Flatbed Truck (10T)</option>
                 <option>Medium Flatbed Truck (20T)</option>
                 <option>Heavy Flatbed Truck (40T)</option>
@@ -2111,6 +2111,7 @@ async function renderStaffPage(page) {
                 <option>Extendable Trailer (OOG)</option>
               </select>
             </div>
+            <div class="field"><label class="field-label"># of Trucks</label><input type="number" id="nc-road-qty" min="1" step="1" value="1" oninput="ncAutoTotal()"></div>
             <div class="field"><label class="field-label">Gross Weight (kg)</label><input type="text" id="nc-road-weight" placeholder="e.g. 22,000 kg"></div>
             <div class="field"><label class="field-label">Commodity</label><input type="text" id="nc-road-commodity" placeholder="e.g. Marble Tiles"></div>
           </div>
@@ -2137,8 +2138,11 @@ async function renderStaffPage(page) {
           </div>
           <!-- Freight row -->
           <div style="display:grid;grid-template-columns:1fr 130px 110px 90px 24px;gap:6px;padding:10px 14px;align-items:center;border-bottom:1px solid var(--grey-100);">
-            <div style="font-size:13px;font-weight:600;color:var(--navy);">Freight Charge</div>
-            <select id="nc-freight-basis" style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+            <div>
+              <div style="font-size:13px;font-weight:600;color:var(--navy);">Freight Charge</div>
+              <div id="nc-freight-hint" style="font-size:10px;color:#9ca3af;margin-top:1px;display:none;">Enter rate for ONE truck — total is auto-calculated</div>
+            </div>
+            <select id="nc-freight-basis" onchange="ncAutoTotal()" style="font-size:12px;padding:6px 8px;border:1.5px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
               <option value="cntr">Per Container</option>
               <option value="cbm">Per CBM</option>
               <option value="kg">Per KG</option>
@@ -2638,6 +2642,7 @@ function ncModeChange() {
     const el = document.getElementById('nc-' + m + '-fields');
     if (el) el.style.display = (m === mode) ? 'block' : 'none';
   });
+  ncAutoTotal();
 }
 
 // ── Team Workload tab switcher ──
@@ -2677,8 +2682,21 @@ async function ncFetchROE() {
   }
 }
 
+// Road/truck quotes are entered as a rate for ONE truck; this returns how many
+// trucks that rate should be multiplied by to get the line total (1 for every other case).
+function ncTruckQtyMultiplier() {
+  const mode  = document.getElementById('nc-mode')?.value;
+  const basis = document.getElementById('nc-freight-basis')?.value;
+  if (mode !== 'road' || basis !== 'truck') return 1;
+  return parseInt(document.getElementById('nc-road-qty')?.value, 10) || 1;
+}
+
 async function ncAutoTotal() {
-  const frAmt  = parseFloat(document.getElementById('nc-freight')?.value?.replace(/,/g,'')) || 0;
+  const hintEl = document.getElementById('nc-freight-hint');
+  if (hintEl) hintEl.style.display = (document.getElementById('nc-mode')?.value === 'road' && document.getElementById('nc-freight-basis')?.value === 'truck') ? 'block' : 'none';
+
+  const truckQty = ncTruckQtyMultiplier();
+  const frAmt  = (parseFloat(document.getElementById('nc-freight')?.value?.replace(/,/g,'')) || 0) * truckQty;
   const lcAmt  = parseFloat(document.getElementById('nc-local')?.value?.replace(/,/g,'')) || 0;
   const frCurr = document.getElementById('nc-freight-curr')?.value || 'USD';
   const lcCurr = document.getElementById('nc-local-curr')?.value  || 'AED';
@@ -2849,6 +2867,8 @@ function ncClearForm() {
     const el = document.getElementById(id);
     if (el) el.value = '';
   });
+  const qtyEl = document.getElementById('nc-road-qty');
+  if (qtyEl) qtyEl.value = '1';
   const panel = document.getElementById('nc-preview-panel');
   if (panel) { panel.style.display = 'none'; panel.innerHTML = ''; }
   // Re-init currency defaults after clear
@@ -2863,7 +2883,7 @@ function ncGetData() {
   const basisLabels = {cntr:'Per Container',cbm:'Per CBM',kg:'Per KG',truck:'Per Truck',shipment:'Per Shipment'};
 
   // Structured cargo/quantity fields, used to build a specific Basis label (e.g. "3 x 40HC Containers")
-  let containerQty = '', containerType = '', truckType = '', cargoWeight = '', cargoCbm = '';
+  let containerQty = '', containerType = '', truckType = '', truckQty = '', cargoWeight = '', cargoCbm = '';
 
   let cargoHtml = '';
   if (mode === 'fcl') {
@@ -2898,13 +2918,28 @@ function ncGetData() {
     cargoWeight = (airCW || airGW) ? (airCW || airGW) + ' kg' : ''; cargoCbm = airCBM ? airCBM + ' CBM' : '';
   } else {
     const truck = document.getElementById('nc-road-truck')?.value;
+    const qty   = document.getElementById('nc-road-qty')?.value || '1';
     const wt    = document.getElementById('nc-road-weight')?.value;
     cargoHtml = [
-      truck,
+      (parseInt(qty, 10) || 1) > 1 ? `${qty} x ${truck}` : truck,
       wt,
       document.getElementById('nc-road-commodity')?.value
     ].filter(Boolean).join(' | ');
-    truckType = truck || ''; cargoWeight = wt || '';
+    truckType = truck || ''; truckQty = qty; cargoWeight = wt || '';
+  }
+
+  // Freight is entered as a rate for ONE truck when basis is "Per Truck"; the
+  // stored/displayed amount is the multiplied line total (qty x rate), matching
+  // how every other basis (container, CBM, KG, shipment) already stores a total.
+  let freightAmt  = document.getElementById('nc-freight')?.value || '—';
+  let truckRate = '';
+  if (mode === 'road' && basis === 'truck') {
+    const qtyNum  = parseInt(truckQty, 10) || 1;
+    const rateNum = ncParseAmt(freightAmt);
+    if (qtyNum > 1 && rateNum) {
+      truckRate = freightAmt;
+      freightAmt = (rateNum * qtyNum).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    }
   }
 
   return {
@@ -2918,7 +2953,7 @@ function ncGetData() {
     dest:      document.getElementById('nc-dest')?.value     || '—',
     transit:   document.getElementById('nc-transit')?.value  || '—',
     routing:   document.getElementById('nc-routing')?.value  || '',
-    freight:   document.getElementById('nc-freight')?.value  || '—',
+    freight:   freightAmt,
     local:     document.getElementById('nc-local')?.value    || '—',
     total:     document.getElementById('nc-total')?.value    || '—',
     validity:  document.getElementById('nc-validity')?.value || '7 Days from date of issue',
@@ -2927,7 +2962,7 @@ function ncGetData() {
     modeIcon:  modeIcons[mode],
     mode, basis,
     basisLabel:basisLabels[basis] || basis,
-    containerQty, containerType, truckType, cargoWeight, cargoCbm,
+    containerQty, containerType, truckType, truckQty, truckRate, cargoWeight, cargoCbm,
     currency:  document.getElementById('nc-freight-curr')?.value || 'USD',
     cargoHtml,
     date: new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'long',year:'numeric'}),
@@ -2967,7 +3002,8 @@ function ncComputeBasisLabel(d) {
     return `${qty} x ${type}${type ? ' ' : ''}Container${qty > 1 ? 's' : ''}`.replace(/\s+/g,' ').trim();
   }
   if (basis === 'truck') {
-    return `1 x ${d.truckType || 'Truck'}`;
+    const qty = parseInt(d.truckQty, 10) || 1;
+    return `${qty} x ${d.truckType || 'Truck'}`;
   }
   if (basis === 'kg' && d.cargoWeight) {
     const s = String(d.cargoWeight).trim();
@@ -3101,7 +3137,7 @@ function ncBuildQuoteHTML(d) {
           <tr style="border-bottom:1px solid #f0f0f0;">
             <td style="padding:9px 12px;color:#374151;">${ncFreightChargeLabel(d.modeLabel)}</td>
             <td style="padding:9px 12px;text-align:center;color:#9ca3af;font-size:11px;">${ncComputeBasisLabel(d)}</td>
-            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.freightCurr||'USD'} ${d.freight}</td>
+            <td style="padding:9px 12px;text-align:right;font-weight:700;color:#0a1628;">${d.freightCurr||'USD'} ${d.freight}${(d.basis==='truck' && d.truckRate) ? `<div style="font-size:9px;font-weight:500;color:#9ca3af;margin-top:2px;">${d.freightCurr||'USD'} ${d.truckRate} × ${parseInt(d.truckQty,10)||1} trucks</div>` : ''}</td>
           </tr>
           ${(d.local && d.local !== '—') ? `<tr style="border-bottom:1px solid #f0f0f0;">
             <td style="padding:9px 12px;color:#374151;">Dubai Local Charges (THC + Docs)</td>
