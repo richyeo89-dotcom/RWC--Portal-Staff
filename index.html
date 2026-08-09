@@ -13,6 +13,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="RWC Portal">
 <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/cargovouch-tokens.css">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
 :root {
@@ -4843,17 +4844,16 @@ async function cvLoad() {
   cargoVouchClients = data || [];
 }
 
+// Colors sourced from cargovouch-tokens.css's semantic status tokens — "Not started"
+// falls back to the neutral paper/ink pairing since the token file only defines
+// success (Verified) and warning (Pending) states; "Verified+" reuses the success
+// pairing (no distinct token for it) since the label itself still reads "Verified+".
 const CV_STATUS_STYLES = {
-  'Not started': { bg: 'var(--grey-100)', color: 'var(--grey-600)' },
-  'Pending':     { bg: '#fef3c7',         color: '#b45309' },
-  'Verified':    { bg: '#dcfce7',         color: '#15803d' },
-  'Verified+':   { bg: '#059669',         color: '#fff' },
+  'Not started': { bg: 'var(--cv-paper)',       color: 'var(--cv-ink)' },
+  'Pending':     { bg: 'var(--cv-warning-bg)',  color: 'var(--cv-warning-text)' },
+  'Verified':    { bg: 'var(--cv-success-bg)',  color: 'var(--cv-success-text)' },
+  'Verified+':   { bg: 'var(--cv-success-bg)',  color: 'var(--cv-success-text)' },
 };
-
-function cvStatusBadge(status) {
-  const s = CV_STATUS_STYLES[status] || CV_STATUS_STYLES['Not started'];
-  return `<span style="display:inline-block;padding:3px 10px;border-radius:20px;font-size:10px;font-weight:700;background:${s.bg};color:${s.color};">${status || 'Not started'}</span>`;
-}
 
 function renderCargoVouchPage() {
   return `
@@ -4865,8 +4865,8 @@ function renderCargoVouchPage() {
       <div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:10px;">📤 Upload Client List (CSV)</div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
         <input type="file" id="cv-csv-file" accept=".csv,text/csv" style="font-size:12px;">
-        <button class="btn btn-primary btn-sm" onclick="cvUploadCSV()">Upload</button>
-        <a href="${cvCsvTemplateHref()}" download="cargovouch_client_template.csv" style="font-size:11px;color:var(--wave);text-decoration:none;font-weight:700;">⬇ Download template</a>
+        <button class="cv-btn-primary" onclick="cvUploadCSV()">Upload</button>
+        <a href="${cvCsvTemplateHref()}" download="cargovouch_client_template.csv" style="font-size:11px;color:var(--cv-seal);text-decoration:none;font-weight:700;">⬇ Download template</a>
       </div>
       <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">
         Columns: <code>company_name</code>, <code>contact_email</code>, <code>recommended_credit_limit</code> (optional). First row must be the header.
@@ -4891,18 +4891,18 @@ function renderCargoVouchPage() {
           <tr style="border-bottom:1px solid var(--grey-100);">
             <td style="padding:10px 16px;font-weight:700;color:var(--navy);">${c.company_name}</td>
             <td style="padding:10px 16px;">
-              <select onchange="cvSaveField('${c.id}','status',this.value)" style="font-size:11px;font-weight:700;padding:3px 6px;border-radius:6px;border:1px solid var(--grey-200);font-family:var(--font);background:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).bg};color:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).color};">
+              <select class="cv-input" onchange="cvSaveField('${c.id}','status',this.value)" style="width:auto;font-weight:var(--cv-font-label-weight);border-radius:var(--cv-radius-pill);background:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).bg};color:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).color};">
                 ${Object.keys(CV_STATUS_STYLES).map(s => `<option value="${s}"${c.status===s?' selected':''}>${s}</option>`).join('')}
               </select>
             </td>
             <td style="padding:10px 16px;text-align:right;">
-              <input type="text" value="${c.recommended_credit_limit || ''}" placeholder="—" onchange="cvSaveField('${c.id}','recommended_credit_limit', this.value ? (Number(this.value.replace(/,/g,''))||null) : null)"
-                style="width:90px;text-align:right;font-size:12px;padding:4px 6px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);color:var(--grey-600);">
+              <input type="text" class="cv-input" value="${c.recommended_credit_limit || ''}" placeholder="—" onchange="cvSaveField('${c.id}','recommended_credit_limit', this.value ? (Number(this.value.replace(/,/g,''))||null) : null)"
+                style="width:90px;text-align:right;">
             </td>
             <td style="padding:10px 16px;color:var(--grey-400);">${c.updated_at ? new Date(c.updated_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '—'}</td>
             <td style="padding:10px 16px;text-align:right;white-space:nowrap;">
-              <button class="btn btn-ghost btn-sm" onclick="cvToggleDocs('${c.id}')">📎 Documents</button>
-              <button class="btn btn-ghost btn-sm" onclick="cvToggleChecks('${c.id}')">🔍 Checks</button>
+              <button class="cv-btn-secondary" onclick="cvToggleDocs('${c.id}')">📎 Documents</button>
+              <button class="cv-btn-secondary" onclick="cvToggleChecks('${c.id}')">🔍 Checks</button>
             </td>
           </tr>
           <tr id="cv-docs-row-${c.id}" style="display:none;background:var(--grey-50);">
@@ -5015,14 +5015,14 @@ function cvDocsPanelHTML(clientId) {
   const docs = cargoVouchDocs[clientId];
   return `
     <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
-      <select id="cv-doctype-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+      <select id="cv-doctype-${clientId}" class="cv-input" style="width:auto;">
         <option>Trade License</option>
         <option>Passport / Emirates ID</option>
         <option>Bank Statement</option>
         <option>Other</option>
       </select>
       <input type="file" id="cv-docfile-${clientId}" style="font-size:12px;">
-      <button class="btn btn-primary btn-sm" onclick="cvUploadDoc('${clientId}')">Upload</button>
+      <button class="cv-btn-primary" onclick="cvUploadDoc('${clientId}')">Upload</button>
     </div>
     <div id="cv-doclist-${clientId}">
       ${docs === undefined ? `<div style="font-size:12px;color:var(--grey-400);">Loading…</div>` : cvDocListHTML(clientId, docs)}
@@ -5034,7 +5034,7 @@ function cvDocListHTML(clientId, docs) {
   if (!docs || !docs.length) return `<div style="font-size:12px;color:var(--grey-400);">No documents uploaded yet.</div>`;
   return docs.map(d => `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--grey-100);font-size:12px;">
-      <div><a href="${d.file_url}" target="_blank" rel="noopener" style="color:var(--wave);font-weight:600;text-decoration:none;">${d.file_name}</a> <span style="color:var(--grey-400);">— ${d.doc_type || 'Other'}</span></div>
+      <div><a href="${d.file_url}" target="_blank" rel="noopener" style="color:var(--cv-seal);font-weight:600;text-decoration:none;">${d.file_name}</a> <span style="color:var(--grey-400);">— ${d.doc_type || 'Other'}</span></div>
       <button onclick="cvDeleteDoc('${d.id}','${clientId}')" style="background:none;border:none;color:#dc2626;font-size:14px;cursor:pointer;">✕</button>
     </div>`).join('');
 }
@@ -5113,14 +5113,14 @@ function cvChecksPanelHTML(clientId) {
   const checks = cargoVouchChecks[clientId];
   return `
     <div style="display:flex;gap:8px;align-items:flex-start;margin-bottom:10px;flex-wrap:wrap;">
-      <select id="cv-checktype-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+      <select id="cv-checktype-${clientId}" class="cv-input" style="width:auto;">
         ${CV_CHECK_TYPES.map(t => `<option>${t}</option>`).join('')}
       </select>
-      <select id="cv-checkresult-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+      <select id="cv-checkresult-${clientId}" class="cv-input" style="width:auto;">
         ${CV_CHECK_RESULTS.map(r => `<option>${r}</option>`).join('')}
       </select>
-      <input type="text" id="cv-checknotes-${clientId}" placeholder="Notes (optional)" style="flex:1;min-width:160px;font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
-      <button class="btn btn-primary btn-sm" onclick="cvLogCheck('${clientId}')">Log Check</button>
+      <input type="text" id="cv-checknotes-${clientId}" class="cv-input" placeholder="Notes (optional)" style="flex:1;min-width:160px;width:auto;">
+      <button class="cv-btn-primary" onclick="cvLogCheck('${clientId}')">Log Check</button>
     </div>
     <div id="cv-checklist-${clientId}">
       ${checks === undefined ? `<div style="font-size:12px;color:var(--grey-400);">Loading…</div>` : cvCheckListHTML(checks)}
@@ -5128,15 +5128,25 @@ function cvChecksPanelHTML(clientId) {
   `;
 }
 
+// cargovouch-tokens.css only defines success (Verified-style) and warning
+// (Pending-style) badge variants — Fail has no token, so it keeps the base
+// .cv-badge look with a small inline color override rather than inventing a
+// class name the token file doesn't define.
+function cvResultBadge(result) {
+  if (result === 'Pass') return `<span class="cv-badge cv-badge-verified">${result}</span>`;
+  if (result === 'Pending') return `<span class="cv-badge cv-badge-pending">${result}</span>`;
+  if (result === 'Fail') return `<span class="cv-badge" style="color:#b91c1c;">${result}</span>`;
+  return `<span class="cv-badge">${result || '—'}</span>`;
+}
+
 function cvCheckListHTML(checks) {
   if (!checks || !checks.length) return `<div style="font-size:12px;color:var(--grey-400);">No checks logged yet.</div>`;
-  const resultColor = { Pass: '#15803d', Fail: '#b91c1c', Pending: '#b45309' };
   return checks.map(ch => `
-    <div style="padding:6px 0;border-bottom:1px solid var(--grey-100);font-size:12px;">
-      <span style="font-weight:700;color:var(--navy);">${ch.check_type || 'Check'}</span>
-      <span style="color:${resultColor[ch.result] || 'var(--grey-600)'};font-weight:700;"> — ${ch.result || '—'}</span>
-      <span style="color:var(--grey-400);"> · ${ch.checked_at ? new Date(ch.checked_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : ''}${ch.checked_by ? ' · ' + ch.checked_by : ''}</span>
-      ${ch.notes ? `<div style="color:var(--grey-600);margin-top:2px;">${ch.notes}</div>` : ''}
+    <div style="padding:6px 0;border-bottom:1px solid var(--grey-100);font-size:12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <span style="font-weight:700;color:var(--cv-ink);">${ch.check_type || 'Check'}</span>
+      ${cvResultBadge(ch.result)}
+      <span style="color:var(--grey-400);">${ch.checked_at ? new Date(ch.checked_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : ''}${ch.checked_by ? ' · ' + ch.checked_by : ''}</span>
+      ${ch.notes ? `<div style="width:100%;color:var(--grey-600);margin-top:2px;">${ch.notes}</div>` : ''}
     </div>`).join('');
 }
 

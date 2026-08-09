@@ -1,0 +1,90 @@
+/* CargoVouch brand tokens
+   Include this once (e.g. in index.html's <head> or your main stylesheet)
+   and reference these variables anywhere CargoVouch UI is rendered. */
+
+:root {
+  /* Colors */
+  --cv-ink: #16223E;        /* primary — text, primary buttons' outline, wordmark */
+  --cv-seal: #C1793A;       /* accent — primary actions, badges, highlights */
+  --cv-paper: #F3F1EC;      /* background — cards, panels */
+  --cv-border: #DAD5C8;     /* neutral — dividers, input borders */
+  --cv-slate: #6B6558;      /* secondary text — captions, placeholders, muted labels */
+
+  /* Semantic status colors — deliberately NOT brand colors, see note below */
+  --cv-success-bg: #E7F0EA;
+  --cv-success-text: #2F6B47;
+  --cv-success-dot: #2F8F5B;
+  --cv-warning-bg: #FDF3E3;
+  --cv-warning-text: #92650F;
+
+  /* Typography */
+  --cv-font-display-weight: 700;   /* wordmark, page headings */
+  --cv-font-body-weight: 400;      /* body copy */
+  --cv-font-label-weight: 500;     /* buttons, badges, small labels */
+
+  /* Layout */
+  --cv-radius-sm: 8px;    /* inputs, small cards */
+  --cv-radius-pill: 20px; /* buttons, badges */
+}
+
+/* Reference component styles — copy/adapt into your index.html's existing
+   CSS patterns rather than importing wholesale, so it matches your project's
+   conventions. */
+
+.cv-btn-primary {
+  background: var(--cv-seal);
+  color: #FFFFFF;
+  border: none;
+  border-radius: var(--cv-radius-pill);
+  padding: 10px 20px;
+  font-weight: var(--cv-font-label-weight);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cv-btn-secondary {
+  background: none;
+  color: var(--cv-ink);
+  border: 1.5px solid var(--cv-ink);
+  border-radius: var(--cv-radius-pill);
+  padding: 10px 20px;
+  font-weight: var(--cv-font-label-weight);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.cv-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--cv-paper);
+  color: var(--cv-ink);
+  border-radius: var(--cv-radius-pill);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: var(--cv-font-label-weight);
+}
+
+.cv-badge-verified {
+  background: var(--cv-success-bg);
+  color: var(--cv-success-text);
+}
+
+.cv-badge-pending {
+  background: var(--cv-warning-bg);
+  color: var(--cv-warning-text);
+}
+
+.cv-input {
+  border: 1px solid var(--cv-border);
+  border-radius: var(--cv-radius-sm);
+  padding: 10px 12px;
+  font-size: 12px;
+  color: var(--cv-ink);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.cv-input::placeholder {
+  color: var(--cv-slate);
+}
