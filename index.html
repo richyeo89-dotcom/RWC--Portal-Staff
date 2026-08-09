@@ -932,10 +932,15 @@ async function afterLogin(user) {
     showScreen('staff');
     await loadDelegations();
     await loadAllData();
-    // Land on whatever page the URL hash points to (e.g. a direct link to
-    // #cargovouch) if it's a real page, otherwise the dashboard.
+    // Land on whatever page the URL points to (e.g. a direct link to /cargovouch —
+    // backed by a Netlify _redirects catch-all to index.html) if it's a real page.
+    // Falls back to the older #hash form, then the dashboard.
+    const pathPage = location.pathname.replace(/^\//, '');
     const hashPage = location.hash.replace('#', '');
-    staffNav(document.getElementById('snav-' + hashPage) ? hashPage : 'dashboard');
+    const startPage = document.getElementById('snav-' + pathPage) ? pathPage
+                     : document.getElementById('snav-' + hashPage) ? hashPage
+                     : 'dashboard';
+    staffNav(startPage);
   } else {
     // Find client record
     const { data: clientRec } = await db.from('clients').select('*').eq('email', user.email).single();
@@ -973,10 +978,11 @@ function clientNav(page) {
 function staffNav(page) {
   document.querySelectorAll('[id^=snav-]').forEach(b => b.classList.remove('active'));
   document.getElementById('snav-' + page)?.classList.add('active');
-  // Keep the URL hash in sync so any page (e.g. #cargovouch) is a direct, bookmarkable
-  // link — this is a static single-page app with no server-side router, so a hash is
-  // the only "route" a link can reliably reach without a Netlify redirect rule.
-  if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
+  // Keep the URL path in sync so any page (e.g. /cargovouch) is a direct, bookmarkable,
+  // hard-refreshable link — backed by the _redirects catch-all that rewrites any
+  // unmatched path to this same index.html.
+  const path = page === 'dashboard' ? '/' : '/' + page;
+  if (location.pathname !== path) history.replaceState(null, '', path);
   renderStaffPage(page);
 }
 
@@ -4884,13 +4890,26 @@ function renderCargoVouchPage() {
           ${cargoVouchClients.map(c => `
           <tr style="border-bottom:1px solid var(--grey-100);">
             <td style="padding:10px 16px;font-weight:700;color:var(--navy);">${c.company_name}</td>
-            <td style="padding:10px 16px;">${cvStatusBadge(c.status)}</td>
-            <td style="padding:10px 16px;text-align:right;color:var(--grey-600);">${c.recommended_credit_limit ? Number(c.recommended_credit_limit).toLocaleString() : '—'}</td>
+            <td style="padding:10px 16px;">
+              <select onchange="cvSaveField('${c.id}','status',this.value)" style="font-size:11px;font-weight:700;padding:3px 6px;border-radius:6px;border:1px solid var(--grey-200);font-family:var(--font);background:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).bg};color:${(CV_STATUS_STYLES[c.status]||CV_STATUS_STYLES['Not started']).color};">
+                ${Object.keys(CV_STATUS_STYLES).map(s => `<option value="${s}"${c.status===s?' selected':''}>${s}</option>`).join('')}
+              </select>
+            </td>
+            <td style="padding:10px 16px;text-align:right;">
+              <input type="text" value="${c.recommended_credit_limit || ''}" placeholder="—" onchange="cvSaveField('${c.id}','recommended_credit_limit', this.value ? (Number(this.value.replace(/,/g,''))||null) : null)"
+                style="width:90px;text-align:right;font-size:12px;padding:4px 6px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);color:var(--grey-600);">
+            </td>
             <td style="padding:10px 16px;color:var(--grey-400);">${c.updated_at ? new Date(c.updated_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '—'}</td>
-            <td style="padding:10px 16px;text-align:right;"><button class="btn btn-ghost btn-sm" onclick="cvToggleDocs('${c.id}')">📎 Documents</button></td>
+            <td style="padding:10px 16px;text-align:right;white-space:nowrap;">
+              <button class="btn btn-ghost btn-sm" onclick="cvToggleDocs('${c.id}')">📎 Documents</button>
+              <button class="btn btn-ghost btn-sm" onclick="cvToggleChecks('${c.id}')">🔍 Checks</button>
+            </td>
           </tr>
           <tr id="cv-docs-row-${c.id}" style="display:none;background:var(--grey-50);">
             <td colspan="5" style="padding:14px 16px;">${cvDocsPanelHTML(c.id)}</td>
+          </tr>
+          <tr id="cv-checks-row-${c.id}" style="display:none;background:var(--grey-50);">
+            <td colspan="5" style="padding:14px 16px;">${cvChecksPanelHTML(c.id)}</td>
           </tr>`).join('')}
         </tbody>
       </table>` : `<div class="empty"><div class="empty-icon">🪪</div><div class="empty-text">No clients yet. Upload a CSV to get started.</div></div>`}
@@ -5070,6 +5089,93 @@ async function cvDeleteDoc(docId, clientId) {
   await db.from('cargovouch_documents').delete().eq('id', docId);
   showToast('🗑 Document removed');
   await cvLoadDocs(clientId);
+}
+
+// ── Inline field save (status / recommended_credit_limit), same pattern as
+// saveFileField() for job files ──
+async function cvSaveField(clientId, field, value) {
+  const { error } = await db.from('cargovouch_clients').update({ [field]: value }).eq('id', clientId);
+  if (error) { showToast('❌ ' + error.message); return; }
+  showToast('✅ Saved');
+  const c = cargoVouchClients.find(x => x.id === clientId);
+  if (c) c[field] = value;
+}
+
+// ── Per-client verification check log (cargovouch_checks: id, client_id, check_type,
+// result, notes, checked_by, checked_at) ──
+
+const CV_CHECK_TYPES = ['Trade License Verification', 'Bank Reference', 'Credit Bureau Check', 'Other'];
+const CV_CHECK_RESULTS = ['Pass', 'Fail', 'Pending'];
+
+let cargoVouchChecks = {}; // clientId -> [{id, check_type, result, notes, checked_by, checked_at}], loaded on demand
+
+function cvChecksPanelHTML(clientId) {
+  const checks = cargoVouchChecks[clientId];
+  return `
+    <div style="display:flex;gap:8px;align-items:flex-start;margin-bottom:10px;flex-wrap:wrap;">
+      <select id="cv-checktype-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+        ${CV_CHECK_TYPES.map(t => `<option>${t}</option>`).join('')}
+      </select>
+      <select id="cv-checkresult-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+        ${CV_CHECK_RESULTS.map(r => `<option>${r}</option>`).join('')}
+      </select>
+      <input type="text" id="cv-checknotes-${clientId}" placeholder="Notes (optional)" style="flex:1;min-width:160px;font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+      <button class="btn btn-primary btn-sm" onclick="cvLogCheck('${clientId}')">Log Check</button>
+    </div>
+    <div id="cv-checklist-${clientId}">
+      ${checks === undefined ? `<div style="font-size:12px;color:var(--grey-400);">Loading…</div>` : cvCheckListHTML(checks)}
+    </div>
+  `;
+}
+
+function cvCheckListHTML(checks) {
+  if (!checks || !checks.length) return `<div style="font-size:12px;color:var(--grey-400);">No checks logged yet.</div>`;
+  const resultColor = { Pass: '#15803d', Fail: '#b91c1c', Pending: '#b45309' };
+  return checks.map(ch => `
+    <div style="padding:6px 0;border-bottom:1px solid var(--grey-100);font-size:12px;">
+      <span style="font-weight:700;color:var(--navy);">${ch.check_type || 'Check'}</span>
+      <span style="color:${resultColor[ch.result] || 'var(--grey-600)'};font-weight:700;"> — ${ch.result || '—'}</span>
+      <span style="color:var(--grey-400);"> · ${ch.checked_at ? new Date(ch.checked_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : ''}${ch.checked_by ? ' · ' + ch.checked_by : ''}</span>
+      ${ch.notes ? `<div style="color:var(--grey-600);margin-top:2px;">${ch.notes}</div>` : ''}
+    </div>`).join('');
+}
+
+async function cvToggleChecks(clientId) {
+  const row = document.getElementById('cv-checks-row-' + clientId);
+  if (!row) return;
+  const opening = row.style.display === 'none';
+  row.style.display = opening ? 'table-row' : 'none';
+  if (opening && cargoVouchChecks[clientId] === undefined) await cvLoadChecks(clientId);
+}
+
+async function cvLoadChecks(clientId) {
+  const { data, error } = await db.from('cargovouch_checks')
+    .select('*').eq('client_id', clientId).order('checked_at', { ascending: false });
+  if (error) { showToast('❌ Failed to load checks: ' + error.message); cargoVouchChecks[clientId] = []; }
+  else { cargoVouchChecks[clientId] = data || []; }
+  const listEl = document.getElementById('cv-checklist-' + clientId);
+  if (listEl) listEl.innerHTML = cvCheckListHTML(cargoVouchChecks[clientId]);
+}
+
+async function cvLogCheck(clientId) {
+  const check_type = document.getElementById('cv-checktype-' + clientId)?.value;
+  const result     = document.getElementById('cv-checkresult-' + clientId)?.value;
+  const notes      = document.getElementById('cv-checknotes-' + clientId)?.value.trim();
+
+  const { error } = await db.from('cargovouch_checks').insert({
+    client_id: clientId,
+    check_type,
+    result,
+    notes: notes || null,
+    checked_by: currentUser?.email || null,
+    checked_at: new Date().toISOString(),
+  });
+  if (error) { showToast('❌ ' + error.message); return; }
+
+  showToast('✅ Check logged');
+  const notesEl = document.getElementById('cv-checknotes-' + clientId);
+  if (notesEl) notesEl.value = '';
+  await cvLoadChecks(clientId);
 }
 
 // ═══════════════════════════
