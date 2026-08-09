@@ -4820,8 +4820,18 @@ function copyClientQuote(qId) {
 // Ported from CargoVouchDashboard.jsx (React) to plain JS/template-string
 // rendering, matching how the rest of this app talks to Supabase — via the
 // single global `db` client created at startup, no import statement needed.
+//
+// cargovouch_clients.forwarder_id is a required uuid FK into cargovouch_forwarders.
+// That table needs exactly one row for RWC — create it once via the Supabase SQL
+// Editor, then paste the id it returns in here:
+//   insert into cargovouch_forwarders (company_name, contact_email)
+//   values ('River Waves Connect Shipping LLC', 'richard@rwcshipping.com')
+//   returning id;
 // ═══════════════════════════
+const RWC_FORWARDER_ID = 'REPLACE_WITH_RWC_FORWARDER_ROW_ID';
+
 let cargoVouchClients = []; // cache, loaded from Supabase
+let cargoVouchDocs = {};    // clientId -> [{id, doc_type, file_name, file_url, storage_path}], loaded on demand
 
 async function cvLoad() {
   const { data, error } = await db.from('cargovouch_clients')
@@ -4846,19 +4856,20 @@ function cvStatusBadge(status) {
 function renderCargoVouchPage() {
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
-      <div><div class="page-title">CargoVouch — Clients</div><div class="page-sub">Track client credit-vouching status, from invite through verification</div></div>
-      <button class="btn btn-primary" onclick="cvToggleInvite()">+ Invite Client</button>
+      <div><div class="page-title">CargoVouch — Clients</div><div class="page-sub">Track client credit-vouching status, from onboarding through verification</div></div>
     </div>
 
-    <div id="cv-invite-form" style="display:none;background:var(--grey-50);border:1px solid var(--grey-200);border-radius:10px;padding:18px 20px;margin-bottom:20px;">
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
-        <div class="field" style="margin:0;"><label class="field-label">Company Name</label><input type="text" id="cv-inv-company" placeholder="e.g. Al Futtaim Trading LLC"></div>
-        <div class="field" style="margin:0;"><label class="field-label">Contact Email</label><input type="email" id="cv-inv-email" placeholder="contact@company.com"></div>
+    <div style="background:var(--grey-50);border:1px solid var(--grey-200);border-radius:10px;padding:16px 20px;margin-bottom:20px;">
+      <div style="font-size:13px;font-weight:700;color:var(--navy);margin-bottom:10px;">📤 Upload Client List (CSV)</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+        <input type="file" id="cv-csv-file" accept=".csv,text/csv" style="font-size:12px;">
+        <button class="btn btn-primary btn-sm" onclick="cvUploadCSV()">Upload</button>
+        <a href="${cvCsvTemplateHref()}" download="cargovouch_client_template.csv" style="font-size:11px;color:var(--wave);text-decoration:none;font-weight:700;">⬇ Download template</a>
       </div>
-      <div style="display:flex;gap:10px;">
-        <button class="btn btn-primary btn-sm" onclick="cvSendInvite()">Send Invite</button>
-        <button class="btn btn-ghost btn-sm" onclick="cvToggleInvite()">Cancel</button>
+      <div style="font-size:11px;color:var(--grey-400);margin-top:8px;">
+        Columns: <code>company_name</code>, <code>contact_email</code>, <code>recommended_credit_limit</code> (optional). First row must be the header.
       </div>
+      <div id="cv-csv-status" style="font-size:12px;margin-top:8px;"></div>
     </div>
 
     <div style="background:#fff;border:1px solid var(--grey-200);border-radius:10px;overflow:hidden;">
@@ -4870,6 +4881,7 @@ function renderCargoVouchPage() {
             <th style="text-align:left;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Status</th>
             <th style="text-align:right;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Recommended Limit</th>
             <th style="text-align:left;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Last Updated</th>
+            <th style="padding:10px 16px;"></th>
           </tr>
         </thead>
         <tbody>
@@ -4879,42 +4891,189 @@ function renderCargoVouchPage() {
             <td style="padding:10px 16px;">${cvStatusBadge(c.status)}</td>
             <td style="padding:10px 16px;text-align:right;color:var(--grey-600);">${c.recommended_credit_limit ? Number(c.recommended_credit_limit).toLocaleString() : '—'}</td>
             <td style="padding:10px 16px;color:var(--grey-400);">${c.updated_at ? new Date(c.updated_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '—'}</td>
+            <td style="padding:10px 16px;text-align:right;"><button class="btn btn-ghost btn-sm" onclick="cvToggleDocs('${c.id}')">📎 Documents</button></td>
+          </tr>
+          <tr id="cv-docs-row-${c.id}" style="display:none;background:var(--grey-50);">
+            <td colspan="5" style="padding:14px 16px;">${cvDocsPanelHTML(c.id)}</td>
           </tr>`).join('')}
         </tbody>
-      </table>` : `<div class="empty"><div class="empty-icon">🪪</div><div class="empty-text">No clients yet. Invite your first pilot client to get started.</div></div>`}
+      </table>` : `<div class="empty"><div class="empty-icon">🪪</div><div class="empty-text">No clients yet. Upload a CSV to get started.</div></div>`}
     </div>
   `;
 }
 
-function cvToggleInvite() {
-  const el = document.getElementById('cv-invite-form');
-  if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
+// Generates a downloadable CSV template as a data: URI — pure client-side, no server round-trip.
+function cvCsvTemplateHref() {
+  const csv = 'company_name,contact_email,recommended_credit_limit\nAl Futtaim Trading LLC,contact@example.com,50000\n';
+  return 'data:text/csv;charset=utf-8,' + encodeURIComponent(csv);
 }
 
-async function cvSendInvite() {
-  const company = document.getElementById('cv-inv-company')?.value.trim();
-  const email   = document.getElementById('cv-inv-email')?.value.trim();
-  if (!company || !email) { showToast('⚠️ Company name and contact email are required'); return; }
+// Minimal CSV parser — handles quoted fields (with escaped "" and embedded commas/newlines),
+// which is enough for the simple 3-column template this expects. Returns an array of objects
+// keyed by lower-cased, trimmed header names.
+function cvParseCSV(text) {
+  const rows = [];
+  let row = [], field = '', inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i], next = text[i + 1];
+    if (inQuotes) {
+      if (ch === '"' && next === '"') { field += '"'; i++; }
+      else if (ch === '"') { inQuotes = false; }
+      else { field += ch; }
+    } else if (ch === '"') { inQuotes = true; }
+    else if (ch === ',') { row.push(field); field = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && next === '\n') i++;
+      row.push(field); field = '';
+      if (row.some(v => v !== '')) rows.push(row);
+      row = [];
+    } else { field += ch; }
+  }
+  if (field !== '' || row.length) { row.push(field); rows.push(row); }
+  if (!rows.length) return [];
 
-  // TODO: cargovouch_clients rows are tied to a forwarder_id, but this app doesn't yet
-  // have a "forwarders" concept to source a real one from — ported as-is from the
-  // original component. Replace with the real forwarder id once that's wired up.
-  const RWC_FORWARDER_ID = 'REPLACE_WITH_RWC_FORWARDER_ROW_ID';
+  const headers = rows[0].map(h => h.trim().toLowerCase().replace(/\s+/g, '_'));
+  return rows.slice(1).map(cols => {
+    const obj = {};
+    headers.forEach((h, i) => { obj[h] = (cols[i] || '').trim(); });
+    return obj;
+  });
+}
 
-  const { error } = await db.from('cargovouch_clients').insert({
-    forwarder_id: RWC_FORWARDER_ID,
-    company_name: company,
-    contact_email: email,
-    status: 'Not started',
+async function cvUploadCSV() {
+  const statusEl = document.getElementById('cv-csv-status');
+  const fileInput = document.getElementById('cv-csv-file');
+  const file = fileInput?.files?.[0];
+  if (!file) { showToast('⚠️ Choose a CSV file first'); return; }
+
+  if (RWC_FORWARDER_ID === 'REPLACE_WITH_RWC_FORWARDER_ROW_ID') {
+    showToast('❌ RWC_FORWARDER_ID is still a placeholder — create the forwarder row in Supabase first (see comment above cvLoad)');
+    return;
+  }
+
+  const text = await file.text();
+  const parsed = cvParseCSV(text);
+
+  const rows = [];
+  const skipped = [];
+  parsed.forEach((r, i) => {
+    const company = r.company_name || r.company || '';
+    const email   = r.contact_email || r.email || '';
+    if (!company || !email) { skipped.push(i + 2); return; } // +2: 1-indexed + header row
+    const limitRaw = r.recommended_credit_limit || r.credit_limit || '';
+    rows.push({
+      forwarder_id: RWC_FORWARDER_ID,
+      company_name: company,
+      contact_email: email,
+      status: 'Not started',
+      ...(limitRaw ? { recommended_credit_limit: Number(limitRaw.replace(/,/g, '')) || null } : {}),
+    });
   });
 
-  if (error) { showToast('❌ ' + error.message); return; }
+  if (!rows.length) {
+    if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">No valid rows found — check the CSV has company_name and contact_email columns.</span>`;
+    return;
+  }
 
-  showToast('✅ Invite sent to ' + company);
-  cvToggleInvite();
+  if (statusEl) statusEl.textContent = `Uploading ${rows.length} client(s)…`;
+  const { error } = await db.from('cargovouch_clients').insert(rows);
+  if (error) {
+    if (statusEl) statusEl.innerHTML = `<span style="color:#b91c1c;">❌ ${error.message}</span>`;
+    return;
+  }
+
+  if (statusEl) {
+    statusEl.innerHTML = `<span style="color:#15803d;">✅ Added ${rows.length} client(s).</span>` +
+      (skipped.length ? ` <span style="color:#b45309;">Skipped ${skipped.length} row(s) missing company/email (line ${skipped.join(', ')}).</span>` : '');
+  }
+  showToast(`✅ Added ${rows.length} client(s) from CSV`);
+  fileInput.value = '';
   await cvLoad();
   const main = document.getElementById('staff-main');
   if (main) main.innerHTML = renderCargoVouchPage();
+}
+
+// ── Per-client verification document upload (Supabase Storage 'portal' bucket, same
+// bucket/pattern as job-file documents — see uploadFileDoc — metadata in cargovouch_documents) ──
+
+function cvDocsPanelHTML(clientId) {
+  const docs = cargoVouchDocs[clientId];
+  return `
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap;">
+      <select id="cv-doctype-${clientId}" style="font-size:12px;padding:6px 8px;border:1px solid var(--grey-200);border-radius:6px;font-family:var(--font);">
+        <option>Trade License</option>
+        <option>Passport / Emirates ID</option>
+        <option>Bank Statement</option>
+        <option>Other</option>
+      </select>
+      <input type="file" id="cv-docfile-${clientId}" style="font-size:12px;">
+      <button class="btn btn-primary btn-sm" onclick="cvUploadDoc('${clientId}')">Upload</button>
+    </div>
+    <div id="cv-doclist-${clientId}">
+      ${docs === undefined ? `<div style="font-size:12px;color:var(--grey-400);">Loading…</div>` : cvDocListHTML(clientId, docs)}
+    </div>
+  `;
+}
+
+function cvDocListHTML(clientId, docs) {
+  if (!docs || !docs.length) return `<div style="font-size:12px;color:var(--grey-400);">No documents uploaded yet.</div>`;
+  return docs.map(d => `
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--grey-100);font-size:12px;">
+      <div><a href="${d.file_url}" target="_blank" rel="noopener" style="color:var(--wave);font-weight:600;text-decoration:none;">${d.file_name}</a> <span style="color:var(--grey-400);">— ${d.doc_type || 'Other'}</span></div>
+      <button onclick="cvDeleteDoc('${d.id}','${clientId}')" style="background:none;border:none;color:#dc2626;font-size:14px;cursor:pointer;">✕</button>
+    </div>`).join('');
+}
+
+async function cvToggleDocs(clientId) {
+  const row = document.getElementById('cv-docs-row-' + clientId);
+  if (!row) return;
+  const opening = row.style.display === 'none';
+  row.style.display = opening ? 'table-row' : 'none';
+  if (opening && cargoVouchDocs[clientId] === undefined) await cvLoadDocs(clientId);
+}
+
+async function cvLoadDocs(clientId) {
+  const { data, error } = await db.from('cargovouch_documents')
+    .select('*').eq('client_id', clientId).order('created_at', { ascending: false });
+  if (error) { showToast('❌ Failed to load documents: ' + error.message); cargoVouchDocs[clientId] = []; }
+  else { cargoVouchDocs[clientId] = data || []; }
+  const listEl = document.getElementById('cv-doclist-' + clientId);
+  if (listEl) listEl.innerHTML = cvDocListHTML(clientId, cargoVouchDocs[clientId]);
+}
+
+async function cvUploadDoc(clientId) {
+  const fileInput = document.getElementById('cv-docfile-' + clientId);
+  const docType   = document.getElementById('cv-doctype-' + clientId)?.value;
+  const file = fileInput?.files?.[0];
+  if (!file) { showToast('⚠️ Choose a file first'); return; }
+
+  showToast('⏳ Uploading...');
+  const path = `cargovouch/${clientId}/${Date.now()}_${file.name}`;
+  const { error: upErr } = await db.storage.from('portal').upload(path, file, { upsert: false });
+  if (upErr) { showToast('❌ Upload failed: ' + upErr.message); return; }
+
+  const { data: urlData } = db.storage.from('portal').getPublicUrl(path);
+  const { error: dbErr } = await db.from('cargovouch_documents').insert({
+    client_id: clientId,
+    doc_type: docType,
+    file_name: file.name,
+    file_url: urlData.publicUrl,
+    storage_path: path,
+  });
+  if (dbErr) { showToast('❌ DB error: ' + dbErr.message); return; }
+
+  showToast('✅ ' + docType + ' uploaded');
+  fileInput.value = '';
+  await cvLoadDocs(clientId);
+}
+
+async function cvDeleteDoc(docId, clientId) {
+  if (!confirm('Delete this document?')) return;
+  const { data: d } = await db.from('cargovouch_documents').select('storage_path').eq('id', docId).single();
+  if (d?.storage_path) await db.storage.from('portal').remove([d.storage_path]);
+  await db.from('cargovouch_documents').delete().eq('id', docId);
+  showToast('🗑 Document removed');
+  await cvLoadDocs(clientId);
 }
 
 // ═══════════════════════════
