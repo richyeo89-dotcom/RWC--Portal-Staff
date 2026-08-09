@@ -445,6 +445,9 @@ tr:hover td { background: var(--grey-50); }
         <button class="nav-item" onclick="staffNav('finance')" id="snav-finance">
           <span class="nav-icon">🧾</span> Finance / Invoices
         </button>
+        <button class="nav-item" onclick="staffNav('cargovouch')" id="snav-cargovouch">
+          <span class="nav-icon">🪪</span> CargoVouch
+        </button>
       </div>
     </div>
     <div class="main" id="staff-main"></div>
@@ -929,7 +932,10 @@ async function afterLogin(user) {
     showScreen('staff');
     await loadDelegations();
     await loadAllData();
-    staffNav('dashboard');
+    // Land on whatever page the URL hash points to (e.g. a direct link to
+    // #cargovouch) if it's a real page, otherwise the dashboard.
+    const hashPage = location.hash.replace('#', '');
+    staffNav(document.getElementById('snav-' + hashPage) ? hashPage : 'dashboard');
   } else {
     // Find client record
     const { data: clientRec } = await db.from('clients').select('*').eq('email', user.email).single();
@@ -967,6 +973,10 @@ function clientNav(page) {
 function staffNav(page) {
   document.querySelectorAll('[id^=snav-]').forEach(b => b.classList.remove('active'));
   document.getElementById('snav-' + page)?.classList.add('active');
+  // Keep the URL hash in sync so any page (e.g. #cargovouch) is a direct, bookmarkable
+  // link — this is a static single-page app with no server-side router, so a hash is
+  // the only "route" a link can reliably reach without a Netlify redirect rule.
+  if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
   renderStaffPage(page);
 }
 
@@ -2305,6 +2315,11 @@ async function renderStaffPage(page) {
     await invLoad();
     main.innerHTML = renderFinancePage();
     initFinancePage();
+  }
+
+  else if (page === 'cargovouch') {
+    await cvLoad();
+    main.innerHTML = renderCargoVouchPage();
   }
 }
 
@@ -4798,6 +4813,108 @@ function copyClientQuote(qId) {
     const blob = new Blob([html], {type:'text/html'});
     navigator.clipboard.write([new ClipboardItem({'text/html': blob})]).then(() => showToast('✅ Quote copied'));
   } catch(e) { showToast('⚠️ Select the preview manually and press Ctrl+C'); }
+}
+
+// ═══════════════════════════
+// CARGOVOUCH — Supabase backed
+// Ported from CargoVouchDashboard.jsx (React) to plain JS/template-string
+// rendering, matching how the rest of this app talks to Supabase — via the
+// single global `db` client created at startup, no import statement needed.
+// ═══════════════════════════
+let cargoVouchClients = []; // cache, loaded from Supabase
+
+async function cvLoad() {
+  const { data, error } = await db.from('cargovouch_clients')
+    .select('*')
+    .order('updated_at', { ascending: false });
+  if (error) { showToast('❌ Failed to load CargoVouch clients: ' + error.message); cargoVouchClients = []; return; }
+  cargoVouchClients = data || [];
+}
+
+const CV_STATUS_STYLES = {
+  'Not started': { bg: 'var(--grey-100)', color: 'var(--grey-600)' },
+  'Pending':     { bg: '#fef3c7',         color: '#b45309' },
+  'Verified':    { bg: '#dcfce7',         color: '#15803d' },
+  'Verified+':   { bg: '#059669',         color: '#fff' },
+};
+
+function cvStatusBadge(status) {
+  const s = CV_STATUS_STYLES[status] || CV_STATUS_STYLES['Not started'];
+  return `<span style="display:inline-block;padding:3px 10px;border-radius:20px;font-size:10px;font-weight:700;background:${s.bg};color:${s.color};">${status || 'Not started'}</span>`;
+}
+
+function renderCargoVouchPage() {
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;flex-wrap:wrap;gap:12px;">
+      <div><div class="page-title">CargoVouch — Clients</div><div class="page-sub">Track client credit-vouching status, from invite through verification</div></div>
+      <button class="btn btn-primary" onclick="cvToggleInvite()">+ Invite Client</button>
+    </div>
+
+    <div id="cv-invite-form" style="display:none;background:var(--grey-50);border:1px solid var(--grey-200);border-radius:10px;padding:18px 20px;margin-bottom:20px;">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px;">
+        <div class="field" style="margin:0;"><label class="field-label">Company Name</label><input type="text" id="cv-inv-company" placeholder="e.g. Al Futtaim Trading LLC"></div>
+        <div class="field" style="margin:0;"><label class="field-label">Contact Email</label><input type="email" id="cv-inv-email" placeholder="contact@company.com"></div>
+      </div>
+      <div style="display:flex;gap:10px;">
+        <button class="btn btn-primary btn-sm" onclick="cvSendInvite()">Send Invite</button>
+        <button class="btn btn-ghost btn-sm" onclick="cvToggleInvite()">Cancel</button>
+      </div>
+    </div>
+
+    <div style="background:#fff;border:1px solid var(--grey-200);border-radius:10px;overflow:hidden;">
+      ${cargoVouchClients.length ? `
+      <table style="width:100%;border-collapse:collapse;font-size:13px;">
+        <thead>
+          <tr style="background:#0a1628;">
+            <th style="text-align:left;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Company</th>
+            <th style="text-align:left;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Status</th>
+            <th style="text-align:right;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Recommended Limit</th>
+            <th style="text-align:left;padding:10px 16px;font-size:9px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:rgba(255,255,255,0.7);">Last Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${cargoVouchClients.map(c => `
+          <tr style="border-bottom:1px solid var(--grey-100);">
+            <td style="padding:10px 16px;font-weight:700;color:var(--navy);">${c.company_name}</td>
+            <td style="padding:10px 16px;">${cvStatusBadge(c.status)}</td>
+            <td style="padding:10px 16px;text-align:right;color:var(--grey-600);">${c.recommended_credit_limit ? Number(c.recommended_credit_limit).toLocaleString() : '—'}</td>
+            <td style="padding:10px 16px;color:var(--grey-400);">${c.updated_at ? new Date(c.updated_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}) : '—'}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>` : `<div class="empty"><div class="empty-icon">🪪</div><div class="empty-text">No clients yet. Invite your first pilot client to get started.</div></div>`}
+    </div>
+  `;
+}
+
+function cvToggleInvite() {
+  const el = document.getElementById('cv-invite-form');
+  if (el) el.style.display = el.style.display === 'none' ? 'block' : 'none';
+}
+
+async function cvSendInvite() {
+  const company = document.getElementById('cv-inv-company')?.value.trim();
+  const email   = document.getElementById('cv-inv-email')?.value.trim();
+  if (!company || !email) { showToast('⚠️ Company name and contact email are required'); return; }
+
+  // TODO: cargovouch_clients rows are tied to a forwarder_id, but this app doesn't yet
+  // have a "forwarders" concept to source a real one from — ported as-is from the
+  // original component. Replace with the real forwarder id once that's wired up.
+  const RWC_FORWARDER_ID = 'REPLACE_WITH_RWC_FORWARDER_ROW_ID';
+
+  const { error } = await db.from('cargovouch_clients').insert({
+    forwarder_id: RWC_FORWARDER_ID,
+    company_name: company,
+    contact_email: email,
+    status: 'Not started',
+  });
+
+  if (error) { showToast('❌ ' + error.message); return; }
+
+  showToast('✅ Invite sent to ' + company);
+  cvToggleInvite();
+  await cvLoad();
+  const main = document.getElementById('staff-main');
+  if (main) main.innerHTML = renderCargoVouchPage();
 }
 
 // ═══════════════════════════
