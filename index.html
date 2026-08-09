@@ -3114,6 +3114,30 @@ function rwcLetterheadLogoHTML() {
 `;
 }
 
+// Quotes aren't linked to cargovouch_clients by id — they only carry the free-text
+// contact email the quote form captures — so this matches on that email (case-
+// insensitive) to see if the client has an active CargoVouch verification.
+async function cvIsClientVerified(email) {
+  if (!email || email === '—') return false;
+  const { data, error } = await db.from('cargovouch_clients')
+    .select('status')
+    .ilike('contact_email', email)
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return false;
+  return data.status === 'Verified' || data.status === 'Verified+';
+}
+
+// "cargovouch_badge_footer_light.svg" — a light/reversed CargoVouch badge made to sit
+// on this quote template's dark navy footer bar. Embedded as a base64 data URI rather
+// than an external file reference, matching how rwcLetterheadLogoHTML() above embeds
+// the company logo — the quote HTML gets dropped into a fresh popup window via
+// document.write() for printing, so an inline data URI is the reliable way to
+// guarantee the image is actually there when the browser turns it into a PDF.
+function cvBadgeFooterImgHTML() {
+  return `<img alt="CargoVouch Verified" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMTAgNDAiIHdpZHRoPSIyMTAiIGhlaWdodD0iNDAiPgogIDxyZWN0IHg9Ii0xNCIgeT0iLTQuNSIgd2lkdGg9IjI4IiBoZWlnaHQ9IjkiIHJ4PSI0LjUiIGZpbGw9IiNGM0YxRUMiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIwLDIwKSByb3RhdGUoLTI4KSIvPgogIDxyZWN0IHg9Ii0xNCIgeT0iLTQuNSIgd2lkdGg9IjI4IiBoZWlnaHQ9IjkiIHJ4PSI0LjUiIGZpbGw9IiNDMTc5M0EiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIwLDIwKSByb3RhdGUoMjgpIi8+CiAgPGNpcmNsZSBjeD0iMjAiIGN5PSIyMCIgcj0iNy41IiBmaWxsPSIjRjNGMUVDIi8+CiAgPHBhdGggZD0iTTE3LDIwLjMgTDE5LDIyLjMgTDIzLjUsMTcuNSIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMTYyMjNFIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHRleHQgeD0iMzgiIHk9IjE4IiBmb250LXNpemU9IjEyIiBmb250LXdlaWdodD0iNzAwIiBmaWxsPSIjRjNGMUVDIiBmb250LWZhbWlseT0iQXJpYWwsIEhlbHZldGljYSwgc2Fucy1zZXJpZiI+Q2FyZ29Wb3VjaDwvdGV4dD4KICA8dGV4dCB4PSIzOCIgeT0iMzAiIGZvbnQtc2l6ZT0iOSIgZm9udC13ZWlnaHQ9IjQwMCIgZmlsbD0iI0I5QzBDRSIgZm9udC1mYW1pbHk9IkFyaWFsLCBIZWx2ZXRpY2EsIHNhbnMtc2VyaWYiPlZlcmlmaWVkIGNvdW50ZXJwYXJ0eTwvdGV4dD4KPC9zdmc+Cg==" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:16px;width:auto;display:block;">`;
+}
+
 // Builds the actual quantity/unit shown in the Basis column (e.g. "3 x 40HC Containers")
 // from the quote's cargo fields, instead of a generic "Per Container"/"Per Shipment" label.
 function ncComputeBasisLabel(d) {
@@ -3174,9 +3198,10 @@ function ncFreightChargeLabel(modeLabel) {
   return 'Freight Charge';
 }
 
-function ncBuildQuoteHTML(d) {
+async function ncBuildQuoteHTML(d) {
   const aed = ncComputeAEDTotal(d);
   d = { ...d, aedTotal: aed.hasAmounts ? aed.aedTotal : '', roeNote: aed.hasAmounts ? aed.roeNote : d.roeNote };
+  const cvVerified = await cvIsClientVerified(d.email);
   return `
   <div class="quote-wrap" style="font-family:'Inter',Arial,sans-serif;max-width:780px;margin:0 auto;background:#fff;box-shadow:0 4px 32px rgba(10,22,40,0.13);border-radius:14px;overflow:hidden;">
 
@@ -3331,12 +3356,13 @@ function ncBuildQuoteHTML(d) {
       </ul>
     </div>
   <!-- ── FOOTER ── -->
-    <div style="background:#0a1628;padding:10px 22px;display:flex;align-items:center;justify-content:space-between;">
+    <div style="background:#0a1628;padding:10px 22px;display:flex;align-items:center;justify-content:space-between;position:relative;">
       <div style="font-size:9px;color:rgba(255,255,255,0.4);line-height:1.45;">
         River Waves Connect Shipping LLC<br>
         Arenco Building 3, First Floor, Office 115, Dubai Investment Park, Dubai, UAE<br>
         richard@rwcshipping.com
       </div>
+      ${cvVerified ? cvBadgeFooterImgHTML() : ''}
       <div style="font-size:9px;color:rgba(255,255,255,0.25);text-align:right;">
         ${d.ref} &nbsp;·&nbsp; Valid: ${d.validity}
       </div>
@@ -3344,7 +3370,7 @@ function ncBuildQuoteHTML(d) {
   </div>`;
 }
 
-function ncPreviewQuote() {
+async function ncPreviewQuote() {
   const d = ncGetData();
   const panel = document.getElementById('nc-preview-panel');
   if (!panel) return;
@@ -3352,7 +3378,7 @@ function ncPreviewQuote() {
   panel.innerHTML = `
     <div class="card">
       <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;"><span>👁 Quote Preview</span><div style="display:flex;gap:8px;"><button class="btn btn-primary btn-sm" onclick="ncGenerateQuote()">📥 Save as PDF</button><button class="btn btn-wave btn-sm" onclick="ncEditQuote()">✏️ Edit Quote</button></div></div>
-      ${ncBuildQuoteHTML(d)}
+      ${await ncBuildQuoteHTML(d)}
     </div>`;
   panel.scrollIntoView({behavior:'smooth'});
 }
@@ -3466,20 +3492,25 @@ function qlCard(q) {
   </div>`;
 }
 
-function qlPreviewQuote(id) {
+async function qlPreviewQuote(id) {
   const entry = quoteLog.find(q => q.id === id);
   if (!entry) return;
+  // Open the window synchronously (before the await below) so browsers still treat
+  // this as a direct result of the click and don't block it as a popup.
   const win = window.open('','_blank');
-  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${entry.ref}</title></head><body style="margin:40px auto;max-width:820px;">${ncBuildQuoteHTML(entry.data)}</body></html>`);
+  const html = await ncBuildQuoteHTML(entry.data);
+  win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>${entry.ref}</title></head><body style="margin:40px auto;max-width:820px;">${html}</body></html>`);
   win.document.close();
 }
 
 // ── Save existing quote directory entry as PDF ──
-function qlSavePDF(id) {
+async function qlSavePDF(id) {
   const entry = quoteLog.find(q => q.id === id);
   if (!entry || !entry.data) { showToast('⚠️ No quote data found for this entry'); return; }
-  const quoteHTML = ncBuildQuoteHTML(entry.data);
+  // Open the window synchronously (before the await below) so browsers still treat
+  // this as a direct result of the click and don't block it as a popup.
   const win = window.open('', '_blank', 'width=900,height=700');
+  const quoteHTML = await ncBuildQuoteHTML(entry.data);
   win.document.write(`<!DOCTYPE html>
 <html>
 <head>
@@ -4492,7 +4523,7 @@ ${invoiceHTML}
   win.document.close();
 }
 
-function ncGenerateQuote() {
+async function ncGenerateQuote() {
   const d = ncGetData();
   if (!d.company || d.company === '—') { alert('Please enter a company name.'); return; }
   if (!d.email || d.email === '—') { alert('Please enter a customer email.'); return; }
@@ -4500,9 +4531,11 @@ function ncGenerateQuote() {
   // Log to quote directory (non-blocking)
   qlAddEntry('new', d);
 
-  // Open a print window with the quote — most reliable cross-browser PDF approach
-  const quoteHTML = ncBuildQuoteHTML(d);
+  // Open a print window with the quote — most reliable cross-browser PDF approach.
+  // Opened synchronously (before the await below) so browsers still treat this as a
+  // direct result of the click and don't block it as a popup.
   const win = window.open('', '_blank', 'width=900,height=700');
+  const quoteHTML = await ncBuildQuoteHTML(d);
   win.document.write(`<!DOCTYPE html>
 <html>
 <head>
