@@ -1,4 +1,4 @@
--- Consolidated column audit for RWC Portal (index.html)
+-- Consolidated column audit for Waypoint Portal (index.html)
 -- Adds every column the client-side code expects on tables that predate
 -- this migrations/ folder (created via a hand-run "Files SQL migration"
 -- that was never committed to this repo — see index.html error strings

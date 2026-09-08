@@ -2,7 +2,8 @@
 -- Run this entire script once in the Supabase SQL editor (Project: lpeqgtxghwprazgyoxpq)
 -- before deploying any of the client-side invoice code in index.html.
 --
--- RWC TRN: 104556479400003
+-- TRN 104556479400003 belongs to River Waves Connect Shipping LLC.
+-- TODO: replace with Waypoint's TRN once registered.
 -- VAT treatment: international freight = zero-rated (0%), forwarding fees &
 -- local services = standard-rated (5%), disbursements = no VAT (out of scope).
 

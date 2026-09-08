@@ -1,6 +1,6 @@
 // Supabase Edge Function: wafeq-sync
 //
-// Pushes an issued RWC invoice to Wafeq (https://api.wafeq.com) and stores
+// Pushes an issued Waypoint invoice to Wafeq (https://api.wafeq.com) and stores
 // the returned Wafeq invoice id back on the `invoices` row.
 //
 // Called from index.html the same way as shipsgo-tracking / send-notification:
@@ -23,7 +23,7 @@
 //     WAFEQ_TAX_RATE_STANDARD_5=tax_... \
 //     WAFEQ_TAX_RATE_OUT_OF_SCOPE=tax_...
 //
-// The account/tax-rate ids are specific to RWC's Wafeq chart of accounts —
+// The account/tax-rate ids are specific to Waypoint's Wafeq chart of accounts —
 // look them up from the Wafeq dashboard (Settings → Chart of Accounts /
 // Tax Rates) or via GET /v1/accounts/ and GET /v1/tax-rates/, then set them
 // as secrets above. There is no sane default to guess here.

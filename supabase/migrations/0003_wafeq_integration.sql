@@ -1,7 +1,7 @@
 -- Wafeq accounting sync
 -- Adds the columns needed to push issued invoices to Wafeq
 -- (https://wafeq.com) via the `wafeq-sync` Edge Function and to remember
--- which Wafeq contact each RWC client maps to.
+-- which Wafeq contact each Waypoint client maps to.
 --
 -- Run this in the Supabase SQL editor (Project: lpeqgtxghwprazgyoxpq),
 -- same as 0001/0002.
